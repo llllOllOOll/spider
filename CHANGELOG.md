@@ -56,6 +56,12 @@ used.
 
 ### Fixed
 
+- **The build cache is pruned for a program that grows.** The automatic
+  pruning of `.zig-cache` told the copies of a program by their size, and
+  one that grew by more than 0.25% a build was never pruned (one app had
+  18 GB of them). It now reads Zig's own manifests, which name each
+  step's current output. A cache filled before is emptied by
+  `spider clean`.
 - **A long list of migrations compiles.** `server.migrations(list)`
   checked every file under a fixed comptime quota, so an app with a few
   hundred migrations (about a megabyte of SQL) failed the build with

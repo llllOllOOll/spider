@@ -37,7 +37,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, mode: Mode) !u8 {
     switch (mode) {
         .old => {
             defer cache.close(io);
-            const r = build_cache.prune(io, allocator, cache, .{ .keep = 1, .min_age_ns = 0 });
+            const r = build_cache.prune(io, allocator, cache, .{ .keep = 1, .min_age_ns = 0, .by_name = true });
             std.debug.print("removed {d} old build output(s) from .zig-cache ({d} MB)\n", .{ r.removed, r.freed_bytes / (1024 * 1024) });
         },
         .all => {
