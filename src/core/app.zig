@@ -208,11 +208,29 @@ fn workerLoop(wctx: WorkerCtx) void {
     group.await(wctx.io) catch {}; // canceled at shutdown: nothing left to report
 }
 
+const Expectation = enum { none, @"continue", unknown };
+
+/// What the request's Expect header asks for (RFC 9110, 10.1.1), taken off
+/// the head: std.http asserts that it was handled before the body is read,
+/// and its respond() fails on a value it does not know. Must run before
+/// anything reads the body or responds. An HTTP/1.0 client's is ignored.
+fn takeExpectation(head: *std.http.Server.Request.Head) Expectation {
+    const value = head.expect orelse return .none;
+    head.expect = null;
+    if (head.version == .@"HTTP/1.0") return .none;
+    return if (std.ascii.eqlIgnoreCase(value, "100-continue")) .@"continue" else .unknown;
+}
+
+fn sendContinue(out: *Io.Writer) !void {
+    try out.writeAll("HTTP/1.1 100 Continue\r\n\r\n");
+    try out.flush();
+}
+
 /// The body reader of a request that frames a body (Content-Length or
 /// chunked), whatever its method. std.http reads none for GET, DELETE or
 /// OPTIONS; a DELETE with a JSON body is allowed (RFC 9110), and its bytes
 /// must be read, or the next request on the connection would start inside
-/// them.
+/// them. The Expect header was taken off the head (takeExpectation).
 fn bodyReaderOf(request: *std.http.Server.Request, buffer: []u8) *std.Io.Reader {
     if (request.head.method.requestHasBody()) return request.readerExpectNone(buffer);
     std.debug.assert(request.head.expect == null);
@@ -456,6 +474,17 @@ fn handleConnection(ctx: ConnCtx) error{Canceled}!void {
         const request_id = makeRequestId(ctx.io, arena, headers_map);
         const method_name = @tagName(request.head.method);
 
+        const expectation = takeExpectation(&request.head);
+        if (expectation == .unknown) {
+            std.log.warn("rid={s} {s} {s}: unknown Expect header refused", .{ request_id, method_name, path });
+            request.respond("Expectation Failed", .{
+                .status = .expectation_failed,
+                .extra_headers = &.{ .{ .name = "content-type", .value = "text/plain" }, .{ .name = "X-Request-Id", .value = request_id } },
+                .keep_alive = false,
+            }) catch |werr| logRespondError(werr, request_id, method_name, path);
+            break;
+        }
+
         // Checked before the body is read: the Content-Length alone would
         // otherwise size the allocation (a declared 4 GB body used to be
         // allocated as such).
@@ -467,6 +496,16 @@ fn handleConnection(ctx: ConnCtx) error{Canceled}!void {
                 .keep_alive = false,
             }) catch |werr| logRespondError(werr, request_id, method_name, path);
             break;
+        }
+
+        // The client holds its body until it is asked for it.
+        if (expectation == .@"continue" and (request.head.transfer_encoding == .chunked or (request.head.content_length orelse 0) > 0)) {
+            watch.armWrite(ctx.config.stream_write_timeout_ms);
+            sendContinue(&stream_writer.interface) catch |werr| {
+                logRespondError(werr, request_id, method_name, path);
+                break;
+            };
+            watch.disarm();
         }
 
         var body_error: ?anyerror = null;

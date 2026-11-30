@@ -1094,6 +1094,107 @@ test "chunked body: a client that hangs up in the middle of a chunk gets 400, no
     try std.testing.expect(std.mem.startsWith(u8, r.bytes, "HTTP/1.1 400"));
 }
 
+// ── Expect ───────────────────────────────────────────────────────────────
+// A request with a body and an Expect header reached an assert of std.http
+// and took the whole process down, on any path and before any middleware.
+
+const continue_line = "HTTP/1.1 100 Continue\r\n\r\n";
+
+/// Sends `request` on a new connection; everything that came back.
+fn exchange(io: std.Io, arena: std.mem.Allocator, request_bytes: []const u8) !Read {
+    const stream = try connectTo(io, try deadlineAppPort(io));
+    defer stream.close(io);
+    try send(io, stream, request_bytes);
+    return readUntilClose(io, arena, stream);
+}
+
+test "expect: 100-continue is answered before the body is sent, then the body is read" {
+    var env = TestEnv.init();
+    defer env.deinit();
+    const io = env.io();
+    const stream = try connectTo(io, try deadlineAppPort(io));
+    defer stream.close(io);
+    try send(io, stream, "POST /len HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n");
+    // Nothing of the body is sent until the server asks for it.
+    var rbuf: [4096]u8 = undefined;
+    var r = stream.reader(io, &rbuf);
+    try std.testing.expectEqualStrings(continue_line, try r.interface.take(continue_line.len));
+    // The connection is kept, and the next request is the next one.
+    try send(io, stream, "helloGET /fast HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    const rest = try r.interface.allocRemaining(env.arena.allocator(), .limited(64 * 1024));
+    try std.testing.expect(std.mem.startsWith(u8, rest, "HTTP/1.1 200"));
+    try std.testing.expect(std.mem.indexOf(u8, rest, "\r\n\r\n5") != null);
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, rest, "HTTP/1.1 200"));
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, rest, "HTTP/1.1 "));
+}
+
+test "expect: 100-continue with a chunked body, another method, another letter case, or no route" {
+    var env = TestEnv.init();
+    defer env.deinit();
+    const arena = env.arena.allocator();
+    for ([_][2][]const u8{
+        .{ "POST /len HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n", "HTTP/1.1 200" },
+        .{ "DELETE /len HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nExpect: 100-continue\r\nConnection: close\r\n\r\nhello", "HTTP/1.1 200" },
+        .{ "DELETE /len HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n", "HTTP/1.1 200" },
+        .{ "GET /fast HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nExpect: 100-continue\r\nConnection: close\r\n\r\nhello", "HTTP/1.1 200" },
+        .{ "POST /len HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nexpect: 100-Continue\r\nConnection: close\r\n\r\nhello", "HTTP/1.1 200" },
+        .{ "POST /nowhere HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nExpect: 100-continue\r\nConnection: close\r\n\r\nhello", "HTTP/1.1 404" },
+    }) |case| {
+        const r = try exchange(env.io(), arena, case[0]);
+        errdefer std.debug.print("{s}\n--> {s}\n", .{ case[0], r.bytes });
+        try std.testing.expect(std.mem.startsWith(u8, r.bytes, continue_line));
+        try std.testing.expect(std.mem.startsWith(u8, r.bytes[continue_line.len..], case[1]));
+    }
+}
+
+test "expect: 100-continue with no body to wait for, or from an HTTP/1.0 client, gets only its answer" {
+    var env = TestEnv.init();
+    defer env.deinit();
+    const arena = env.arena.allocator();
+    for ([_][]const u8{
+        "GET /fast HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
+        "POST /len HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
+        "POST /len HTTP/1.0\r\nHost: x\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\nhello",
+    }) |request_bytes| {
+        const r = try exchange(env.io(), arena, request_bytes);
+        errdefer std.debug.print("{s}\n--> {s}\n", .{ request_bytes, r.bytes });
+        try std.testing.expect(std.mem.startsWith(u8, r.bytes, "HTTP/1.1 200"));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, r.bytes, "HTTP/1.1 "));
+    }
+}
+
+test "expect: a body over max_body_bytes gets 413 and is never asked for" {
+    var env = TestEnv.init();
+    defer env.deinit();
+    const r = try exchange(env.io(), env.arena.allocator(), "POST /len HTTP/1.1\r\nHost: x\r\nContent-Length: 4000000000\r\nExpect: 100-continue\r\n\r\n");
+    try std.testing.expect(r.closed_by_server);
+    try std.testing.expect(std.mem.startsWith(u8, r.bytes, "HTTP/1.1 413"));
+}
+
+test "expect: a value the server does not know gets 417 and the connection closed" {
+    var env = TestEnv.init();
+    defer env.deinit();
+    const arena = env.arena.allocator();
+    for ([_][]const u8{
+        "POST /len HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nExpect: something\r\n\r\nhello",
+        "POST /len HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nExpect: something\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+        "GET /fast HTTP/1.1\r\nHost: x\r\nExpect: something\r\n\r\n",
+        // The length is also over the limit: still one answer.
+        "POST /len HTTP/1.1\r\nHost: x\r\nContent-Length: 4000000000\r\nExpect: something\r\n\r\n",
+        // No length at all: a body is not waited for.
+        "POST /len HTTP/1.1\r\nHost: x\r\nExpect: something\r\n\r\n",
+    }) |request_bytes| {
+        const r = try exchange(env.io(), arena, request_bytes);
+        errdefer std.debug.print("{s}\n--> {s}\n", .{ request_bytes, r.bytes });
+        try std.testing.expect(r.closed_by_server);
+        try std.testing.expect(std.mem.startsWith(u8, r.bytes, "HTTP/1.1 417"));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, r.bytes, "HTTP/1.1 "));
+    }
+    // The server is still there.
+    const after = try exchange(env.io(), arena, "GET /fast HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    try std.testing.expect(std.mem.startsWith(u8, after.bytes, "HTTP/1.1 200"));
+}
+
 // ── Large bodies keep the request head intact ────────────────────────────
 // Path, headers and request id were slices into the connection's read
 // buffer; reading a body larger than that buffer overwrote them. The route

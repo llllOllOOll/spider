@@ -56,6 +56,14 @@ used.
 
 ### Fixed
 
+- **A request with a body and an `Expect` header no longer stops the
+  server.** It reached an assert while the body was being read, so in a
+  Debug or ReleaseSafe build one such request, to any path and before any
+  middleware, ended the process. `Expect: 100-continue` is now answered
+  with `100 Continue` before the body is read (not when the body is over
+  `max_body_bytes`: that is the 413 alone; nor for a request with no body
+  or an HTTP/1.0 one), and any other value with 417 and the connection
+  closed.
 - **The build cache is pruned for a program that grows.** The automatic
   pruning of `.zig-cache` told the copies of a program by their size, and
   one that grew by more than 0.25% a build was never pruned (one app had
