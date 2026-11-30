@@ -474,6 +474,13 @@ fn handleConnection(ctx: ConnCtx) error{Canceled}!void {
         const request_id = makeRequestId(ctx.io, arena, headers_map);
         const method_name = @tagName(request.head.method);
 
+        // respond() asserts that a method with a body came with a length or
+        // chunked when the connection is kept (std.http discardBody), which
+        // reading the head does not check. Such a request (a bare POST) is
+        // answered, whatever the answer, and its connection closed.
+        if (request.head.method.requestHasBody() and request.head.transfer_encoding == .none and request.head.content_length == null)
+            request.head.keep_alive = false;
+
         const expectation = takeExpectation(&request.head);
         if (expectation == .unknown) {
             std.log.warn("rid={s} {s} {s}: unknown Expect header refused", .{ request_id, method_name, path });
@@ -787,30 +794,15 @@ fn handleConnection(ctx: ConnCtx) error{Canceled}!void {
             final_body = dev_reload.inject(arena, final_body);
         }
 
-        // std.http.Server.Request.discardBody() asserts that a body-bearing
-        // method always carries Content-Length or Transfer-Encoding when the
-        // connection is being kept alive — but that invariant isn't enforced
-        // at head-parsing time, so a malformed request (e.g. a bare POST with
-        // neither header) reaches discardBody() in a state that violates it,
-        // crashing the whole process with "reached unreachable code". Skip
-        // keep-alive for exactly that case: discardBody() only takes the
-        // asserting branch when keep_alive is true on both ends, so passing
-        // false here for a malformed request avoids the crash without paying
-        // the keep-alive cost on every other (well-formed) request.
-        const malformed_body_request = request.head.method.requestHasBody() and
-            request.head.transfer_encoding == .none and
-            request.head.content_length == null;
-
         request.respond(final_body, .{
             .status = response.status,
             .extra_headers = extra_headers,
-            .keep_alive = !malformed_body_request,
         }) catch |err| {
             logRespondError(err, request_id, method_name, path);
             break;
         };
 
-        if (!request.head.keep_alive or malformed_body_request) break;
+        if (!request.head.keep_alive) break;
     }
 }
 

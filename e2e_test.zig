@@ -1195,6 +1195,36 @@ test "expect: a value the server does not know gets 417 and the connection close
     try std.testing.expect(std.mem.startsWith(u8, after.bytes, "HTTP/1.1 200"));
 }
 
+test "a POST with neither Content-Length nor Transfer-Encoding is answered and the connection closed" {
+    var env = TestEnv.init();
+    defer env.deinit();
+    const arena = env.arena.allocator();
+    for ([_][2][]const u8{
+        .{ "POST /len HTTP/1.1\r\nHost: x\r\n\r\n", "HTTP/1.1 " },
+        .{ "POST /nowhere HTTP/1.1\r\nHost: x\r\n\r\n", "HTTP/1.1 404" },
+        // Refused before the routes: this answer took the process down.
+        .{ "POST /len HTTP/1.1\r\nHost: x\r\nSec-Fetch-Site: cross-site\r\n\r\n", "HTTP/1.1 403" },
+        .{ "PUT /len HTTP/1.1\r\nHost: x\r\nOrigin: https://elsewhere.test\r\n\r\n", "HTTP/1.1 403" },
+        .{ "PATCH /nowhere HTTP/1.1\r\nHost: x\r\nSec-Fetch-Site: cross-site\r\n\r\n", "HTTP/1.1 403" },
+    }) |case| {
+        const r = try exchange(env.io(), arena, case[0]);
+        errdefer std.debug.print("{s}\n--> {s}\n", .{ case[0], r.bytes });
+        try std.testing.expect(r.closed_by_server);
+        try std.testing.expect(std.mem.startsWith(u8, r.bytes, case[1]));
+        try std.testing.expect(std.mem.indexOf(u8, r.bytes, "connection: close") != null);
+    }
+}
+
+test "a refused cross-site request with a length keeps its connection" {
+    var env = TestEnv.init();
+    defer env.deinit();
+    const r = try exchange(env.io(), env.arena.allocator(), "POST /len HTTP/1.1\r\nHost: x\r\nSec-Fetch-Site: cross-site\r\nContent-Length: 5\r\n\r\nhello" ++
+        "POST /len HTTP/1.1\r\nHost: x\r\nSec-Fetch-Site: cross-site\r\nContent-Length: 0\r\n\r\n" ++
+        "GET /fast HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, r.bytes, "HTTP/1.1 403"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, r.bytes, "HTTP/1.1 200"));
+}
+
 // ── Large bodies keep the request head intact ────────────────────────────
 // Path, headers and request id were slices into the connection's read
 // buffer; reading a body larger than that buffer overwrote them. The route

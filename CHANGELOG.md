@@ -56,6 +56,12 @@ used.
 
 ### Fixed
 
+- **A cross-site POST with no length no longer stops the server.** A
+  request of a method with a body, with neither `Content-Length` nor
+  `Transfer-Encoding`, refused by `origin_check`, reached an assert while
+  its 403 was being sent, and ended the process in a Debug or ReleaseSafe
+  build. Such a request now gets its answer, whichever it is, and the
+  connection is closed.
 - **A request with a body and an `Expect` header no longer stops the
   server.** It reached an assert while the body was being read, so in a
   Debug or ReleaseSafe build one such request, to any path and before any
