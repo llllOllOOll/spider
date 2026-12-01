@@ -1,7 +1,7 @@
 .zig-cache/
 zig-out/
 zig-pkg/
-examples/
+/examples/
 docs/*
 # versioned: design decisions and guides
 !docs/rfcs/

@@ -1,0 +1,8 @@
+<div x-data="{{ open: false }}" @close.capture="open = false">
+    <Button label="Open" @click="open = true" />
+    <template x-if="open">
+        <Modal title="Product">
+            <p>What a handler answers goes here.</p>
+        </Modal>
+    </template>
+</div>
