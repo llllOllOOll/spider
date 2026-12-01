@@ -57,11 +57,3 @@ fn put(entries: anytype, len: *usize, comptime key: []const u8, comptime value: 
     entries[len.*] = .{ key, value };
     len.* += 1;
 }
-
-/// "home/index" -> "home_index", "new-form" -> "new_form" (the generated
-/// field names). Null when `name` is longer than `max_name_len`.
-pub fn normalizeName(buf: *[max_name_len]u8, name: []const u8) ?[]const u8 {
-    if (name.len > buf.len) return null;
-    for (name, 0..) |c, i| buf[i] = if (c == '/' or c == '-') '_' else c;
-    return buf[0..name.len];
-}

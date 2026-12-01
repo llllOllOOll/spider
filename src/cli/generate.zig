@@ -39,10 +39,11 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, subcommand: []const u8, arg
     }
 }
 
-/// A project made with `spider new --api` has no layouts
-/// (src/shared/templates): what it generates is JSON, without `--api`.
+/// A project made with `spider new --api` has no shared templates
+/// (in either folder): what it generates is JSON, without `--api`.
 fn isApiProject(io: std.Io) bool {
     const root = @import("fs_utils.zig").findProjectRoot(io) catch return false;
-    root.access(io, "src/shared/templates", .{}) catch return true;
-    return false;
+    const folders = [_][]const u8{ "src/shared/templates", "src/shared/layouts" };
+    for (folders) |folder| if (root.access(io, folder, .{})) |_| return false else |_| {};
+    return true;
 }

@@ -129,10 +129,11 @@ fn downloadWithCache(
     return true;
 }
 
-fn usesTablerWebfont(io: std.Io, allocator: std.mem.Allocator, project_dir: std.Io.Dir) bool {
-    const layout = project_dir.readFileAlloc(io, "src/shared/templates/layout.html", allocator, .limited(1024 * 1024)) catch return false;
-    defer allocator.free(layout);
-    return std.mem.indexOf(u8, layout, "tabler-icons.min.css") != null;
+fn usesTablerWebfont(layouts: []const []const u8) bool {
+    for (layouts) |text| {
+        if (std.mem.indexOf(u8, text, "tabler-icons.min.css") != null) return true;
+    }
+    return false;
 }
 
 pub fn run(io: std.Io, allocator: std.mem.Allocator, project_dir: std.Io.Dir) !void {
@@ -184,7 +185,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, project_dir: std.Io.Dir) !v
     // The Tabler webfont, for apps generated before SVG icons (their layout
     // links /css/tabler-icons.min.css). The CSS loads its font from
     // ./fonts/ next to it: public/css/fonts/.
-    if (usesTablerWebfont(io, allocator, project_dir)) {
+    if (usesTablerWebfont(layouts)) {
         try assets.appendSlice(allocator, &.{
             .{ .url = tabler_css_url, .dest = "public/css/tabler-icons.min.css", .cache_name = "tabler-icons-" ++ TABLER_VERSION ++ ".css" },
             .{ .url = tabler_woff2_url, .dest = "public/css/fonts/tabler-icons.woff2", .cache_name = "tabler-icons-" ++ TABLER_VERSION ++ ".woff2" },

@@ -30,8 +30,14 @@ const icons = [_]struct { []const u8, []const u8 }{
     .{ "public/pwa/apple-touch-icon.png", @embedFile("assets/pwa/apple-touch-icon.png") },
 };
 
-/// Layouts that get the <head> block (the ones `spider new` generates).
-const layouts = [_][]const u8{ "src/shared/templates/layout.html", "src/shared/templates/app.html" };
+/// Layouts that get the <head> block (the ones `spider new` generates, in
+/// either of their folders).
+const layouts = [_][]const u8{
+    "src/shared/templates/layout.html",
+    "src/shared/templates/app.html",
+    "src/shared/layouts/layout.html",
+    "src/shared/layouts/app.html",
+};
 
 const head_begin = "<!-- spider:pwa -->";
 const head_end = "<!-- /spider:pwa -->";
@@ -141,6 +147,11 @@ pub fn remove(io: std.Io, allocator: std.mem.Allocator, root: std.Io.Dir, app_na
     say("\nKeep public/sw.js for a few weeks — until your users have visited again —\nthen delete it.\n", .{});
 }
 
+fn hasLayout(io: std.Io, root: std.Io.Dir) bool {
+    for (layouts) |path| if (root.access(io, path, .{})) |_| return true else |_| {};
+    return false;
+}
+
 /// `spider add <what>` / `spider remove <what>`.
 pub fn run(io: std.Io, allocator: std.mem.Allocator, adding: bool, args: []const []const u8) !u8 {
     const verb = if (adding) "add" else "remove";
@@ -157,10 +168,10 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, adding: bool, args: []const
     const app_name = appNameFromZon(zon) orelse "app";
 
     if (adding) {
-        root.access(io, "src/shared/templates/layout.html", .{}) catch {
-            say("error: src/shared/templates/layout.html not found — a PWA needs an app with HTML views\n", .{});
+        if (!hasLayout(io, root)) {
+            say("error: no layout in src/shared/templates or src/shared/layouts — a PWA needs an app with HTML views\n", .{});
             return 2;
-        };
+        }
         if (root.access(io, "public/manifest.webmanifest", .{})) |_| {
             say("error: public/manifest.webmanifest already exists: the app already has a PWA\n", .{});
             return 2;

@@ -17,6 +17,7 @@ const std = @import("std");
 const ast = @import("ast.zig");
 const parser_mod = @import("parser.zig");
 const props_decl = @import("props_decl.zig");
+const template_name = @import("template_name.zig");
 const Node = ast.Node;
 
 // internal: how a template reads a path.
@@ -36,7 +37,8 @@ pub const Kind = enum {
     prop_any,
     /// Not a data path: a component call that does not fit the component's
     /// `-- props:` line (a prop it does not declare, a literal of the wrong
-    /// type). `path` holds the message; `c.view` fails with it.
+    /// type), a component or a layout that does not exist. `path` holds the
+    /// message; `c.view` fails with it.
     prop_problem,
 };
 
@@ -86,11 +88,16 @@ pub const Analyzer = struct {
         var out: Collect = .{ .alc = a.alc };
         for (try a.summarize("", text)) |u| try out.add(u);
         if (layoutOf(text)) |layout| {
-            if (a.find(layout)) |found| {
+            if (try a.findLayout(text, layout)) |found| {
                 for (try a.summarize(found.name, found.text)) |u| {
                     if (isSlotName(rootOf(u.path))) continue;
                     try out.add(.{ .path = u.path, .line = 0, .kind = u.kind, .optional = u.optional, .via = try a.chain(layout, u.via) });
                 }
+            } else {
+                // At run time the page renders without it.
+                const m = try std.fmt.allocPrint(a.alc, "extends \"{s}\": no layout of that name (a file called {s}.html under templates/ or layouts/)", .{ layout, layout });
+                const line = 1 + std.mem.count(u8, text[0..std.mem.indexOf(u8, text, "extends \"").?], "\n");
+                try out.add(.{ .path = m, .line = line, .kind = .prop_problem, .optional = false, .via = "" });
             }
         }
         return out.list.toOwnedSlice(a.alc);
@@ -193,6 +200,18 @@ pub const Analyzer = struct {
             n += 1;
         }
         if (a.by_name.getEntry(buf[0..n])) |e| return .{ .name = e.key_ptr.*, .text = e.value_ptr.* };
+        return null;
+    }
+
+    /// The layout `text` extends by `name`: as written, or as a view is
+    /// called (`admin/shell` is `admin_shell`), in a file or defined inline.
+    fn findLayout(a: *Analyzer, text: []const u8, name: []const u8) !?Found {
+        const locals = try a.inlineComponents(text);
+        var buffer: [256]u8 = undefined;
+        for ([_][]const u8{ name, template_name.normalized(&buffer, name) orelse name }) |key| {
+            if (locals.get(key)) |body| return .{ .name = "", .text = body, .local = true };
+            if (a.by_name.getEntry(key)) |e| return .{ .name = e.key_ptr.*, .text = e.value_ptr.* };
+        }
         return null;
     }
 
@@ -505,6 +524,23 @@ test "manifest: names, loops, conditions, defaults and null checks" {
         try t.expect(!std.mem.startsWith(u8, u.path, "loop"));
     }
     for (uses) |u| if (std.mem.eql(u8, u.path, "title")) try t.expectEqual(@as(usize, 1), u.line);
+}
+
+test "manifest: extends names a layout as a view is called; one that is not there is a problem" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const sources = [_]Source{
+        .{ .name = "page", .text = "extends \"admin/shell\"\n{ body }" },
+        .{ .name = "lost", .text = "\nextends \"bsae\"\n{ body }" },
+        .{ .name = "admin_shell", .text = "<title>{ page_title }</title>{ slot }" },
+    };
+    try t.expect(has(try analyzeOne(arena.allocator(), &sources, "page"), "page_title", .text));
+    const uses = try analyzeOne(arena.allocator(), &sources, "lost");
+    for (uses) |u| if (u.kind == .prop_problem) {
+        try t.expectEqual(2, u.line);
+        return t.expectStringStartsWith(u.path, "extends \"bsae\": no layout of that name");
+    };
+    return error.TestExpectedProblem;
 }
 
 test "manifest: components read the caller's names, minus props; layouts count; typed props" {

@@ -12,6 +12,7 @@ const Database = @import("database.zig").Database;
 pub const DatabaseCtx = @import("database.zig").DatabaseCtx;
 const zmd = @import("../render/zmd/zmd.zig");
 const embedded = @import("../render/embedded.zig");
+const template_names = @import("../render/template_name.zig");
 const Hub = @import("../ws/hub.zig").Hub;
 const Watchdog = @import("watchdog.zig").Watchdog;
 const RouteMeta = @import("../routing/router.zig").RouteMeta;
@@ -642,7 +643,7 @@ pub const Ctx = struct {
     pub fn prepareEmbedded(self: *Ctx, map: *const embedded.Map, name: []const u8, opts: ResponseOptions) !PreparedView {
         self._last_template = name;
         var buf: [embedded.max_name_len]u8 = undefined;
-        const key = embedded.normalizeName(&buf, name) orelse return error.TemplateNotFound;
+        const key = template_names.normalized(&buf, name) orelse return error.TemplateNotFound;
         const content = map.get(key) orelse return error.TemplateNotFound;
 
         if (try self.docResponse(content, opts)) |resp| return .{ .done = resp };

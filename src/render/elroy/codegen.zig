@@ -19,6 +19,7 @@ const std = @import("std");
 const ast = @import("../ast.zig");
 const parser_mod = @import("../parser.zig");
 const props_decl = @import("../props_decl.zig");
+const template_name = @import("../template_name.zig");
 
 const Node = ast.Node;
 const trimWhitespace = parser_mod.trimWhitespace;
@@ -477,6 +478,15 @@ const Gen = struct {
 
     /// `extends "layout"`: the page's sections, each to a buffer, then the
     /// layout with them as `slot` and `slot_<name>`.
+    /// The layout's source, as the renderer finds it: the name as written,
+    /// else as a view is called (`admin/shell` is `admin_shell`).
+    fn findLayout(g: *Gen, name: []const u8) ?[]const u8 {
+        if (g.inline_components.get(name) orelse g.sources.get(name)) |s| return s;
+        var buffer: [256]u8 = undefined;
+        const key = template_name.normalized(&buffer, name) orelse return null;
+        return g.inline_components.get(key) orelse g.sources.get(key);
+    }
+
     fn layout(g: *Gen, out: *std.ArrayList(u8), layout_src: []const u8, layout_name: []const u8, page: []const Node) Error!void {
         // Sections in order; a name given twice keeps the last one.
         var keys: std.ArrayList([]const u8) = .empty;
@@ -669,7 +679,7 @@ pub fn generate(unit: *Unit, out: *std.ArrayList(u8), name: []const u8, src: []c
 
     var body: std.ArrayList(u8) = .empty;
     const result = if (parsed.layout) |layout_name|
-        (if (g.inline_components.get(layout_name) orelse sources.get(layout_name)) |layout_src|
+        (if (g.findLayout(layout_name)) |layout_src|
             g.layout(&body, layout_src, layout_name, page.items)
         else
             g.nodes(&body, page.items))

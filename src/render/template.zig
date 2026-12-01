@@ -8,6 +8,7 @@ const ctx_mod = @import("context.zig");
 const parser_mod = @import("parser.zig");
 const renderer_mod = @import("renderer.zig");
 const embedded = @import("embedded.zig");
+const template_name = @import("template_name.zig");
 
 const Node = ast.Node;
 const freeNode = ast.freeNode;
@@ -192,6 +193,14 @@ pub const Template = struct {
         return null;
     }
 
+    /// The source of the layout `extends` names: as written, or as a view is
+    /// called (`admin/shell` is `admin_shell`).
+    fn findLayout(self: *const Template, name: []const u8) ?[]const u8 {
+        if (self.findComponent(name)) |src| return src;
+        var buffer: [256]u8 = undefined;
+        return self.findComponent(template_name.normalized(&buffer, name) orelse return null);
+    }
+
     // internal: `render` and `renderFragment` call it first. Collects inline
     // components: merges `inline_components` from the parser
     // into the main `components` map (phase 1), then registers any
@@ -290,7 +299,7 @@ pub const Template = struct {
         defer state.deinit(alc);
 
         if (self.layout orelse self.default_layout) |layout_name| {
-            if (self.findComponent(layout_name)) |layout_template| {
+            if (self.findLayout(layout_name)) |layout_template| {
                 var slot_bufs = std.StringHashMapUnmanaged(std.ArrayList(u8)){};
                 defer {
                     var iter = slot_bufs.iterator();

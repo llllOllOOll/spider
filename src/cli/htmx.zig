@@ -64,20 +64,21 @@ pub fn wantsSse(layouts: []const []const u8) bool {
     return false;
 }
 
-/// The layouts of the project in `project_dir`: every .html file of
-/// src/shared/templates. The caller frees each text and the list.
+/// The templates of the project in `project_dir` that may be layouts: every
+/// .html file under src/shared. The caller frees each text and the list.
 pub fn readLayouts(io: std.Io, allocator: std.mem.Allocator, project_dir: std.Io.Dir) ![][]const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     errdefer {
         for (out.items) |text| allocator.free(text);
         out.deinit(allocator);
     }
-    var dir = project_dir.openDir(io, "src/shared/templates", .{ .iterate = true }) catch return out.toOwnedSlice(allocator);
+    var dir = project_dir.openDir(io, "src/shared", .{ .iterate = true }) catch return out.toOwnedSlice(allocator);
     defer dir.close(io);
-    var it = dir.iterate();
-    while (try it.next(io)) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".html")) continue;
-        const text = dir.readFileAlloc(io, entry.name, allocator, .limited(1024 * 1024)) catch continue;
+    var walker = try dir.walk(allocator);
+    defer walker.deinit();
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".html")) continue;
+        const text = dir.readFileAlloc(io, entry.path, allocator, .limited(1024 * 1024)) catch continue;
         try out.append(allocator, text);
     }
     return out.toOwnedSlice(allocator);
@@ -156,6 +157,7 @@ test "ofProject: read from the layouts on disk" {
     try tmp.dir.createDirPath(io, "src/shared/templates");
     try tmp.dir.writeFile(io, .{ .sub_path = "src/shared/templates/layout.html", .data = "<head>" ++ script_two ++ "</head>" });
     try std.testing.expectEqual(Version.two, ofProject(io, a, tmp.dir));
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/shared/templates/app.html", .data = "<head>" ++ script_four ++ "</head>" });
+    try tmp.dir.createDirPath(io, "src/shared/layouts");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/shared/layouts/app.html", .data = "<head>" ++ script_four ++ "</head>" });
     try std.testing.expectEqual(Version.four, ofProject(io, a, tmp.dir));
 }

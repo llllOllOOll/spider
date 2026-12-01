@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const paths = @import("../internal/paths.zig");
+const template_name = @import("template_name.zig");
 
 pub const TemplateEntry = struct {
     name: []const u8,
@@ -24,7 +25,7 @@ pub const ViewsIndex = struct {
 
     pub fn get(self: *const ViewsIndex, name: []const u8) ?[]const u8 {
         var buf: [256]u8 = undefined;
-        const normalized = normalizeName(name, &buf);
+        const normalized = template_name.normalized(&buf, name) orelse return null;
         for (self.entries) |entry| {
             if (std.mem.eql(u8, entry.name, normalized)) {
                 return entry.path;
@@ -34,22 +35,6 @@ pub const ViewsIndex = struct {
     }
 };
 
-// "auth/login" -> "auth_login", "layout" -> "layout"
-pub fn normalizeName(name: []const u8, buf: []u8) []const u8 {
-    var j: usize = 0;
-    for (name) |c| {
-        if (j >= buf.len) break;
-        buf[j] = if (c == '/' or c == '-') '_' else c;
-        j += 1;
-    }
-    return buf[0..j];
-}
-
-// TODO: Name conflict -- two templates in different folders can normalize to the
-// same name (e.g. features/users/views/index.html and views/users/index.html
-// both -> users_index). For now the dev is responsible for avoiding conflicts.
-// Future fix: detect conflicts in buildIndex() and return an error with a clear
-// message indicating which files conflict.
 pub fn buildIndex(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -80,6 +65,9 @@ pub fn buildIndex(
     defer walker.deinit();
 
     var template_count: usize = 0;
+    // Old names, after every template: one never hides a template's own.
+    var aliases: std.ArrayList(TemplateEntry) = .empty;
+    defer aliases.deinit(allocator);
 
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file) continue;
@@ -89,9 +77,8 @@ pub fn buildIndex(
         // Names use '/' on every system (the walk gives '\' on Windows).
         var rel_buf: [std.fs.max_path_bytes]u8 = undefined;
         const rel = paths.slashPath(entry.path, std.fs.path.sep, &rel_buf);
-        var name_buf: [256]u8 = undefined;
-        var alias_buf: [256]u8 = undefined;
-        const names = generateFieldName(rel, &name_buf, &alias_buf) catch continue;
+        var buffers: template_name.Buffers = .{};
+        const names = template_name.fromPath(rel, &buffers) catch continue;
         if (names.primary.len == 0) continue;
 
         const full_path = try std.fmt.allocPrint(
@@ -107,15 +94,18 @@ pub fn buildIndex(
         template_count += 1;
 
         if (names.alias) |alias| {
-            // Legacy name kept alongside the PascalCase-stripped one for
-            // backward compatibility (see spider-render skill, "Components
-            // Folder" patch) — mirrors generate_templates.zig's embed mode.
             const alias_path = try allocator.dupe(u8, full_path);
-            try entries.append(allocator, .{
+            try aliases.append(allocator, .{
                 .name = try allocator.dupe(u8, alias),
                 .path = alias_path,
             });
         }
+    }
+    for (aliases.items) |alias| {
+        if (hasName(entries.items, alias.name)) {
+            allocator.free(alias.name);
+            allocator.free(alias.path);
+        } else try entries.append(allocator, alias);
     }
 
     if (template_count == 0) {
@@ -138,91 +128,40 @@ pub fn buildIndex(
     };
 }
 
-const FieldNames = struct {
-    primary: []const u8,
-    // Legacy dir-prefixed name, only set when it differs from primary
-    // (i.e. the PascalCase rule actually dropped a directory prefix).
-    alias: ?[]const u8 = null,
-};
+fn hasName(entries: []const TemplateEntry, name: []const u8) bool {
+    for (entries) |entry| if (std.mem.eql(u8, entry.name, name)) return true;
+    return false;
+}
 
-fn generateFieldName(path: []const u8, buffer: []u8, alias_buffer: []u8) !FieldNames {
-    const no_ext = if (std.mem.endsWith(u8, path, ".html"))
-        path[0 .. path.len - 5]
-    else if (std.mem.endsWith(u8, path, ".md"))
-        path[0 .. path.len - 3]
-    else
-        path;
-
-    if (std.mem.indexOf(u8, no_ext, "views/")) |idx| {
-        const before = no_ext[0..idx];
-        const after = no_ext[idx + "views/".len ..];
-
-        const dir = std.fs.path.basename(before);
-        const file = std.fs.path.basename(after);
-
-        if (dir.len == 0) {
-            var j: usize = 0;
-            for (after) |c| {
-                if (j >= buffer.len) break;
-                buffer[j] = if (c == '/' or c == '-') '_' else c;
-                j += 1;
-            }
-            return .{ .primary = buffer[0..j] };
-        }
-
-        if (std.mem.eql(u8, dir, file)) {
-            return .{ .primary = try std.fmt.bufPrint(buffer, "{s}", .{file}) };
-        }
-        if (file.len > 0 and file[0] >= 'A' and file[0] <= 'Z') {
-            return .{ .primary = try std.fmt.bufPrint(buffer, "{s}", .{file}) };
-        }
-        return .{ .primary = try std.fmt.bufPrint(buffer, "{s}_{s}", .{ dir, file }) };
-    } else if (std.mem.indexOf(u8, no_ext, "templates/")) |idx| {
-        const after = no_ext[idx + "templates/".len ..];
-
-        // PascalCase basename (e.g. components/EntrarFragment.html) is a
-        // component: keep the bare name, same convention as the views/
-        // branch above, mirrored from generate_templates.zig's embed mode.
-        const base = std.fs.path.basename(after);
-        if (base.len > 0 and base[0] >= 'A' and base[0] <= 'Z') {
-            const primary = try std.fmt.bufPrint(buffer, "{s}", .{base});
-
-            var j: usize = 0;
-            for (after) |c| {
-                if (j >= alias_buffer.len) break;
-                alias_buffer[j] = if (c == '/' or c == '-') '_' else c;
-                j += 1;
-            }
-            const legacy = alias_buffer[0..j];
-            if (std.mem.eql(u8, legacy, primary)) {
-                return .{ .primary = primary };
-            }
-            return .{ .primary = primary, .alias = legacy };
-        }
-
-        var j: usize = 0;
-        for (after) |c| {
-            if (j >= buffer.len) break;
-            buffer[j] = if (c == '/' or c == '-') '_' else c;
-            j += 1;
-        }
-        return .{ .primary = buffer[0..j] };
+test "buildIndex: a layout and a component are found in any folder, and an old name never hides a template" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    for ([_][]const u8{
+        "shared/layouts/base.html",
+        "shared/components/Button.html",
+        "components_Button.html",
+        "features/home/views/index.html",
+    }) |path| {
+        if (std.fs.path.dirname(path)) |dir| try tmp.dir.createDirPath(t.io, dir);
+        try tmp.dir.writeFile(t.io, .{ .sub_path = path, .data = path });
     }
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(t.io, &root_buf)];
+    var index = try buildIndex(t.io, t.allocator, root);
+    defer index.deinit();
 
-    var j: usize = 0;
-    for (no_ext) |c| {
-        if (j >= buffer.len) break;
-        buffer[j] = if (c == '/' or c == '-') '_' else c;
-        j += 1;
-    }
-    return .{ .primary = buffer[0..j] };
+    try t.expectStringEndsWith(index.get("base").?, "/shared/layouts/base.html");
+    try t.expectStringEndsWith(index.get("shared/layouts/base").?, "/shared/layouts/base.html");
+    try t.expectStringEndsWith(index.get("Button").?, "/shared/components/Button.html");
+    try t.expectStringEndsWith(index.get("components_Button").?, "/components_Button.html");
+    try t.expectStringEndsWith(index.get("home/index").?, "/features/home/views/index.html");
 }
 
 test "a template under Windows separators gets the same name as under '/'" {
     var path_buf: [256]u8 = undefined;
     const path = paths.slashPath("features\\home\\views\\index.html", '\\', &path_buf);
-    var a: [256]u8 = undefined;
-    var b: [256]u8 = undefined;
-    const names = try generateFieldName(path, &a, &b);
+    var buffers: template_name.Buffers = .{};
+    const names = try template_name.fromPath(path, &buffers);
     try std.testing.expectEqualStrings("home_index", names.primary);
 }

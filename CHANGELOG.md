@@ -56,6 +56,21 @@ used.
 
 ### Fixed
 
+- **Layouts and components may live in any folder.** A template has one name
+  in development and in a release build. A component (a PascalCase file)
+  outside `templates/` rendered empty in development only; a file under a
+  `layouts/` folder is now called by what comes after it, as under
+  `templates/` (`src/shared/layouts/base.html` is `extends "base"`), and
+  `extends "admin/shell"` finds `layouts/admin/shell.html`. The names these
+  files had keep working.
+- **`extends` of a layout that does not exist fails the build**, as a
+  component that does not exist does: the page rendered without it, and in
+  a release build without a word.
+- **A feature whose name ends in "views" finds its views**: those of
+  `features/reviews` were looked up as `re/...`.
+- **Two templates of the same name fail the build naming both files.**
+- `spider install`, `spider add pwa` and the generators find the layouts in
+  `src/shared/layouts` too.
 - **A cross-site POST with no length no longer stops the server.** A
   request of a method with a body, with neither `Content-Length` nor
   `Transfer-Encoding`, refused by `origin_check`, reached an assert while

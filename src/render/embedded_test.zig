@@ -50,14 +50,6 @@ test "embedded map: empty struct (app without templates)" {
     try std.testing.expect(map.get("layout") == null);
 }
 
-test "embedded name: '/' and '-' become '_', too long is not found" {
-    var buf: [embedded.max_name_len]u8 = undefined;
-    try std.testing.expectEqualStrings("home_index", embedded.normalizeName(&buf, "home/index").?);
-    try std.testing.expectEqualStrings("water_readings_new_form", embedded.normalizeName(&buf, "water-readings/new-form").?);
-    const long: [embedded.max_name_len + 1]u8 = @splat('a');
-    try std.testing.expect(embedded.normalizeName(&buf, &long) == null);
-}
-
 test "template with base components: layout, component, snake_case fallback" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

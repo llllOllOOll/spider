@@ -12,7 +12,12 @@
 const std = @import("std");
 const manifest = @import("render/manifest.zig");
 const elroy = @import("render/elroy/codegen.zig");
+const template_name = @import("render/template_name.zig");
 const slashPath = @import("internal/paths.zig").slashPath;
+
+/// A name the app's templates are called by, and the file it is.
+const Entry = struct { name: []const u8, path: []const u8 };
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const allocator = init.arena.allocator();
@@ -44,43 +49,17 @@ pub fn main(init: std.process.Init) !void {
     const cwd = std.Io.Dir.cwd();
     var dir = try cwd.openDir(io, source_dir, .{ .iterate = true });
     defer dir.close(io);
-    var walker = try dir.walk(allocator);
-    defer walker.deinit();
-    var template_count: usize = 0;
+    const found = try findTemplates(io, allocator, dir, shown_dir);
+
     var sources: std.ArrayList(manifest.Source) = .empty;
     // Each template's text and file, for Elroy to write slices of it.
     var embeds: std.ArrayList(struct { text: []const u8, path: []const u8 }) = .empty;
-    while (try walker.next(io)) |entry| {
-        if (entry.kind != .file) continue;
-        if (!std.mem.endsWith(u8, entry.path, ".html") and
-            !std.mem.endsWith(u8, entry.path, ".md")) continue;
-        // Names and @embedFile paths use '/' on every system (the walk
-        // gives '\' on Windows); the file is still read by its own path.
-        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const embed_path = slashPath(entry.path, std.fs.path.sep, &path_buf);
-        var field_name_buf: [256]u8 = undefined;
-        var alias_buf: [256]u8 = undefined;
-        const names = try generateFieldName(embed_path, &field_name_buf, &alias_buf);
-        if (std.mem.endsWith(u8, entry.path, ".html")) {
-            const text = try dir.readFileAlloc(io, entry.path, allocator, .limited(8 * 1024 * 1024));
-            const file = try shownPath(allocator, shown_dir, embed_path);
-            try sources.append(allocator, .{ .name = try allocator.dupe(u8, names.primary), .text = text, .file = file });
-            if (names.alias) |alias| try sources.append(allocator, .{ .name = try allocator.dupe(u8, alias), .text = text, .file = file });
-            try embeds.append(allocator, .{ .text = text, .path = try allocator.dupe(u8, embed_path) });
-        }
-        const line = try std.fmt.allocPrint(allocator, "    {s}: []const u8 = @embedFile(\"{s}\"),\n", .{ names.primary, embed_path });
-        defer allocator.free(line);
-        try output.appendSlice(allocator, line);
-        template_count += 1;
-        if (names.alias) |alias| {
-            // Legacy name kept alongside the PascalCase-stripped one for
-            // backward compatibility (see spider-render skill, "Components
-            // Folder" patch): old callers of c.view("components_X", ...)
-            // keep working after the primary field lost the dir prefix.
-            const alias_line = try std.fmt.allocPrint(allocator, "    {s}: []const u8 = @embedFile(\"{s}\"),\n", .{ alias, embed_path });
-            defer allocator.free(alias_line);
-            try output.appendSlice(allocator, alias_line);
-        }
+    for (found.entries) |entry| {
+        try output.print(allocator, "    {f}: []const u8 = @embedFile(\"{f}\"),\n", .{ std.zig.fmtId(entry.name), std.zig.fmtString(entry.path) });
+        if (!std.mem.endsWith(u8, entry.path, ".html")) continue;
+        const text = try dir.readFileAlloc(io, entry.path, allocator, .limited(8 * 1024 * 1024));
+        try sources.append(allocator, .{ .name = entry.name, .text = text, .file = try shownPath(allocator, shown_dir, entry.path) });
+        try embeds.append(allocator, .{ .text = text, .path = entry.path });
     }
     // What each template reads, for c.view (render/manifest.zig).
     try output.appendSlice(allocator, "\n    pub const spider_manifest = struct {\n");
@@ -142,7 +121,55 @@ pub fn main(init: std.process.Init) !void {
     var writer: std.Io.File.Writer = .init(out_file, io, &buffer);
     try writer.interface.writeAll(formatted);
     try writer.interface.flush();
-    std.debug.print("Ride the lightning — {d} templates forged in {s} ({d} compiled by Elroy)\n", .{ template_count, output_file, compiled });
+    std.debug.print("Ride the lightning — {d} templates forged in {s} ({d} compiled by Elroy)\n", .{ found.templates, output_file, compiled });
+}
+
+/// `entries`: every name an app calls a template by. `templates`: how many
+/// files there are (one may have an old name too).
+const Found = struct { entries: []const Entry, templates: usize };
+
+/// The templates in `dir` and the names they are called by. Two files of one
+/// name end the program, with a message naming both.
+fn findTemplates(io: std.Io, allocator: std.mem.Allocator, dir: std.Io.Dir, shown_dir: []const u8) !Found {
+    var entries: std.ArrayList(Entry) = .empty;
+    var old_names: std.ArrayList(Entry) = .empty;
+
+    var walker = try dir.walk(allocator);
+    defer walker.deinit();
+    while (try walker.next(io)) |walked| {
+        if (walked.kind != .file) continue;
+        if (!std.mem.endsWith(u8, walked.path, ".html") and
+            !std.mem.endsWith(u8, walked.path, ".md")) continue;
+
+        // Names and @embedFile paths use '/' on every system (the walk
+        // gives '\' on Windows).
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = try allocator.dupe(u8, slashPath(walked.path, std.fs.path.sep, &path_buf));
+        var buffers: template_name.Buffers = .{};
+        const names = try template_name.fromPath(path, &buffers);
+
+        if (find(entries.items, names.primary)) |other| {
+            std.debug.print(
+                "error: two templates are called `{s}`: {s} and {s}. Rename one of them.\n",
+                .{ names.primary, try shownPath(allocator, shown_dir, other.path), try shownPath(allocator, shown_dir, path) },
+            );
+            std.process.exit(1);
+        }
+        try entries.append(allocator, .{ .name = try allocator.dupe(u8, names.primary), .path = path });
+        if (names.alias) |alias| try old_names.append(allocator, .{ .name = try allocator.dupe(u8, alias), .path = path });
+    }
+
+    // Last: an old name never hides a template's own.
+    const templates = entries.items.len;
+    for (old_names.items) |old| {
+        if (find(entries.items, old.name) == null) try entries.append(allocator, old);
+    }
+    return .{ .entries = entries.items, .templates = templates };
+}
+
+fn find(entries: []const Entry, name: []const u8) ?Entry {
+    for (entries) |entry| if (std.mem.eql(u8, entry.name, name)) return entry;
+    return null;
 }
 
 /// `views` + `home.html` as `views/home.html` (`dir` as given, with '/').
@@ -153,81 +180,6 @@ fn shownPath(alc: std.mem.Allocator, dir: []const u8, path: []const u8) ![]const
     return std.fmt.allocPrint(alc, "{s}/{s}", .{ d, path });
 }
 
-const FieldNames = struct {
-    primary: []const u8,
-    // Legacy dir-prefixed name, only set when it differs from primary
-    // (i.e. the PascalCase rule actually dropped a directory prefix).
-    alias: ?[]const u8 = null,
-};
-
-fn generateFieldName(path: []const u8, buffer: []u8, alias_buffer: []u8) !FieldNames {
-    const no_ext = if (std.mem.endsWith(u8, path, ".html"))
-        path[0 .. path.len - 5]
-    else if (std.mem.endsWith(u8, path, ".md"))
-        path[0 .. path.len - 3]
-    else
-        path;
-
-    if (std.mem.indexOf(u8, no_ext, "views/")) |idx| {
-        const after = no_ext[idx + "views/".len ..];
-        const file = std.fs.path.basename(after);
-        const before = no_ext[0..idx];
-        const dir = std.fs.path.basename(before);
-
-        if (dir.len == 0) {
-            // Normalize full path after views/ — bills/index → bills_index
-            var j: usize = 0;
-            for (after) |c| {
-                if (j >= buffer.len) break;
-                buffer[j] = if (c == '/' or c == '-') '_' else c;
-                j += 1;
-            }
-            return .{ .primary = buffer[0..j] };
-        }
-
-        if (std.mem.eql(u8, dir, file)) {
-            return .{ .primary = try std.fmt.bufPrint(buffer, "{s}", .{file}) };
-        }
-        if (file.len > 0 and file[0] >= 'A' and file[0] <= 'Z') {
-            return .{ .primary = try std.fmt.bufPrint(buffer, "{s}", .{file}) };
-        }
-        return .{ .primary = try std.fmt.bufPrint(buffer, "{s}_{s}", .{ dir, file }) };
-    }
-
-    // shared/templates/
-    var remaining = no_ext;
-    if (std.mem.startsWith(u8, remaining, "shared/templates/")) {
-        remaining = remaining["shared/templates/".len..];
-    }
-
-    // PascalCase basename (e.g. components/EntrarFragment.html) is a component:
-    // keep the bare name, same convention as the views/ branch above, so
-    // c.view("EntrarFragment", ...) matches the generated field directly.
-    const base = std.fs.path.basename(remaining);
-    if (base.len > 0 and base[0] >= 'A' and base[0] <= 'Z') {
-        const primary = try std.fmt.bufPrint(buffer, "{s}", .{base});
-
-        var j: usize = 0;
-        for (remaining) |c| {
-            if (j >= alias_buffer.len) break;
-            alias_buffer[j] = if (c == '/' or c == '-') '_' else c;
-            j += 1;
-        }
-        const legacy = alias_buffer[0..j];
-        if (std.mem.eql(u8, legacy, primary)) {
-            return .{ .primary = primary };
-        }
-        return .{ .primary = primary, .alias = legacy };
-    }
-
-    var j: usize = 0;
-    for (remaining) |c| {
-        buffer[j] = if (c == '/' or c == '-') '_' else c;
-        j += 1;
-    }
-    return .{ .primary = buffer[0..j] };
-}
-
 const testing = std.testing;
 
 test "a template path with Windows separators gives the same names and embed path as one with '/'" {
@@ -236,12 +188,7 @@ test "a template path with Windows separators gives the same names and embed pat
     const path = slashPath(native, '\\', &path_buf);
     try testing.expectEqualStrings("features/store/views/home.html", path);
 
-    var a: [256]u8 = undefined;
-    var b: [256]u8 = undefined;
-    var c: [256]u8 = undefined;
-    var d: [256]u8 = undefined;
-    const from_windows = try generateFieldName(path, &a, &b);
-    const from_posix = try generateFieldName("features/store/views/home.html", &c, &d);
-    try testing.expectEqualStrings(from_posix.primary, from_windows.primary);
-    try testing.expectEqualStrings("store_home", from_windows.primary);
+    var buffers: template_name.Buffers = .{};
+    const names = try template_name.fromPath(path, &buffers);
+    try testing.expectEqualStrings("store_home", names.primary);
 }

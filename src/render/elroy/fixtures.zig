@@ -52,6 +52,7 @@ pub const cases = [_]Case{
     .{ .name = "comp_unknown", .src = "<Nope title=\"x\" />after" },
     .{ .name = "comp_snake", .src = "<card_plain />" },
     .{ .name = "layout_page", .src = "extends \"layout_main\"\n<p>body { title }</p>{ slot_head }<meta name=\"x\">{ slot_foot }f1{ slot_foot }f2" },
+    .{ .name = "layout_by_path", .src = "extends \"layout/main\"\n<p>by path</p>" },
     .{ .name = "layout_no_head", .src = "extends \"layout_main\"\n<p>only body</p>" },
     .{ .name = "inline_def", .src = "<Local><em>{ title }</em></Local>\n<Local /><Local />" },
     .{ .name = "helper_calls", .src = "<link href=\"{ asset_url(\"/css/app.css\") }\">{ asset_url(\"a\", \"b\") }{ no_such_helper(\"x\") }<p>{ title }</p>" },
