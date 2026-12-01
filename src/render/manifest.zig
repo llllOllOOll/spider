@@ -17,6 +17,7 @@ const std = @import("std");
 const ast = @import("ast.zig");
 const parser_mod = @import("parser.zig");
 const props_decl = @import("props_decl.zig");
+const component_attrs = @import("component_attrs.zig");
 const template_name = @import("template_name.zig");
 const Node = ast.Node;
 
@@ -32,6 +33,8 @@ pub const Kind = enum {
     prop_int,
     prop_bool,
     prop_string,
+    /// Passed as a prop that takes one of `Use.values`.
+    prop_one_of,
     /// A declared prop of no type, read from the caller because the call
     /// leaves it out: only needs to be there.
     prop_any,
@@ -49,6 +52,8 @@ pub const Use = struct {
     /// component reads, the line of the call (0: unknown, or a layout's).
     line: usize,
     kind: Kind,
+    /// Of a `prop_one_of`: what the prop takes, `sm|lg`.
+    values: []const u8 = "",
     /// May be missing: `{ x ?? "d" }`, `x == null`.
     optional: bool,
     /// The components it was read through, outermost first: "Card>Badge".
@@ -91,7 +96,7 @@ pub const Analyzer = struct {
             if (try a.findLayout(text, layout)) |found| {
                 for (try a.summarize(found.name, found.text)) |u| {
                     if (isSlotName(rootOf(u.path))) continue;
-                    try out.add(.{ .path = u.path, .line = 0, .kind = u.kind, .optional = u.optional, .via = try a.chain(layout, u.via) });
+                    try out.add(.{ .path = u.path, .line = 0, .kind = u.kind, .values = u.values, .optional = u.optional, .via = try a.chain(layout, u.via) });
                 }
             } else {
                 // At run time the page renders without it.
@@ -145,6 +150,10 @@ pub const Analyzer = struct {
             var scope: Scope = .{};
             try w.nodes(kept.items, &scope);
         }
+        // `{ attrs }` of a component that takes attributes is the call's.
+        const decl = props_decl.parse(a.alc, text) catch null;
+        const takes_attrs = if (decl) |d| d.attrs else false;
+        if (takes_attrs) removeRoot(&w.out.list, "attrs");
         const result = try w.out.list.toOwnedSlice(a.alc);
         if (name.len > 0) try a.summaries.put(a.alc, name, result);
         return result;
@@ -226,6 +235,7 @@ fn propKind(p: props_decl.Prop) ?Kind {
         .int => .prop_int,
         .bool => .prop_bool,
         .string => .prop_string,
+        .one_of => .prop_one_of,
         .any => null,
     };
 }
@@ -240,11 +250,21 @@ const Collect = struct {
     seen: std.StringHashMapUnmanaged(void) = .{},
 
     fn add(c: *Collect, u: Use) !void {
-        const key = try std.fmt.allocPrint(c.alc, "{s}|{s}|{}|{s}", .{ u.path, @tagName(u.kind), u.optional, u.via });
+        const key = try std.fmt.allocPrint(c.alc, "{s}|{s}|{}|{s}|{s}", .{ u.path, @tagName(u.kind), u.optional, u.via, u.values });
         if ((try c.seen.getOrPut(c.alc, key)).found_existing) return;
         try c.list.append(c.alc, u);
     }
 };
+
+fn removeRoot(list: *std.ArrayList(Use), root: []const u8) void {
+    var kept: usize = 0;
+    for (list.items) |u| {
+        if (u.kind != .prop_problem and std.mem.eql(u8, rootOf(u.path), root)) continue;
+        list.items[kept] = u;
+        kept += 1;
+    }
+    list.shrinkRetainingCapacity(kept);
+}
 
 fn rootOf(path: []const u8) []const u8 {
     return path[0 .. std.mem.indexOfAny(u8, path, ".[") orelse path.len];
@@ -314,24 +334,23 @@ const Walk = struct {
         if (decl) |d| for (c.props) |prop| {
             // What the renderer reports at run time (renderer.zig,
             // applyPropsDecl), here so that c.view fails the build.
-            const message = if (d.get(prop.name)) |pd|
-                (if (!prop.is_expr and !pd.accepts(prop.value))
-                    try std.fmt.allocPrint(w.a.alc, "prop `{s}` of <{s}> is {s}; \"{s}\" is not", .{ prop.name, c.name, @tagName(pd.kind), prop.value })
-                else
-                    null)
-            else
-                try std.fmt.allocPrint(w.a.alc, "<{s}> has no prop `{s}` (it declares: {s})", .{ c.name, prop.name, try d.names(w.a.alc) });
-            if (message) |m| try w.out.add(.{ .path = m, .line = w.lineOf(prop.name), .kind = .prop_problem, .optional = false, .via = "" });
+            const message = (try d.problem(w.a.alc, c.name, prop)) orelse continue;
+            try w.out.add(.{ .path = message, .line = w.lineOf(prop.name), .kind = .prop_problem, .optional = false, .via = "" });
         };
         // The data path each expression prop is given (`book="{ b }"` in a
         // `for (books) |b|`: `books[]`), so what the component reads
         // through the prop is checked against the caller's data.
         var given_paths: std.StringHashMapUnmanaged([]const u8) = .{};
         for (c.props) |prop| {
-            if (!prop.is_expr) continue;
-            const kind: Kind = if (decl) |d| (if (d.get(prop.name)) |pd| propKind(pd) orelse .cond else .cond) else .cond;
-            if (try w.expr(prop.value, kind, false, scope)) |p| try given_paths.put(w.a.alc, prop.name, p);
+            if (decl) |d| if (d.isAttribute(prop)) continue;
+            if (prop.form == .mixed) try w.nodes(prop.parts, scope);
+            if (prop.form != .expr) continue;
+            const declared: ?props_decl.Prop = if (decl) |d| d.get(prop.name) else null;
+            const kind: Kind = if (declared) |pd| propKind(pd) orelse .cond else .cond;
+            const values = if (declared) |pd| pd.values else "";
+            if (try w.exprOf(prop.value, kind, values, false, scope)) |p| try given_paths.put(w.a.alc, prop.name, p);
         }
+        if (decl) |d| try w.nodes(try component_attrs.nodes(w.a.alc, c.props, d), scope);
         if (c.slot_content) |sc| {
             if (try parse(w.a.alc, sc)) |slot_nodes| try w.nodes(slot_nodes, scope);
         }
@@ -357,7 +376,8 @@ const Walk = struct {
             const root = rootOf(u.path);
             if (isSlotName(root)) continue;
             const given = for (c.props) |prop| {
-                if (std.mem.eql(u8, prop.name, root)) break true;
+                const attribute = if (decl) |d| d.isAttribute(prop) else false;
+                if (!attribute and std.mem.eql(u8, prop.name, root)) break true;
             } else false;
             if (given) {
                 // Read through a prop given a data path: that path, read
@@ -365,10 +385,11 @@ const Walk = struct {
                 // given something else, is not the data's.
                 const base = given_paths.get(root) orelse continue;
                 const through = try std.fmt.allocPrint(w.a.alc, "{s}{s}", .{ base, u.path[root.len..] });
-                try w.out.add(.{ .path = through, .line = call_line, .kind = u.kind, .optional = u.optional, .via = try w.a.chain(c.name, u.via) });
+                try w.out.add(.{ .path = through, .line = call_line, .kind = u.kind, .values = u.values, .optional = u.optional, .via = try w.a.chain(c.name, u.via) });
                 continue;
             }
             var kind = u.kind;
+            var values = u.values;
             var optional = u.optional;
             if (decl) |d| {
                 if (d.get(root)) |pd| {
@@ -377,7 +398,10 @@ const Walk = struct {
                     // (or no value) is used, so it may be missing. A
                     // required one with no default may not.
                     if (!(pd.required and pd.default == null)) optional = true;
-                    if (std.mem.eql(u8, u.path, root)) kind = propKind(pd) orelse .prop_any;
+                    if (std.mem.eql(u8, u.path, root)) {
+                        kind = propKind(pd) orelse .prop_any;
+                        values = pd.values;
+                    }
                 } else {
                     // Not a prop: a component that declares its props does
                     // not see it (renderer.zig, pass_through). Read without
@@ -390,7 +414,7 @@ const Walk = struct {
                 }
             }
             const mapped = (try w.map(u.path, scope)) orelse continue;
-            try w.out.add(.{ .path = mapped, .line = call_line, .kind = kind, .optional = optional, .via = try w.a.chain(c.name, u.via) });
+            try w.out.add(.{ .path = mapped, .line = call_line, .kind = kind, .values = values, .optional = optional, .via = try w.a.chain(c.name, u.via) });
         }
     }
 
@@ -427,6 +451,11 @@ const Walk = struct {
 
     /// Records the data path `e` reads, if any, and returns it.
     fn expr(w: *Walk, raw: []const u8, kind: Kind, optional: bool, scope: *const Scope) !?[]const u8 {
+        return w.exprOf(raw, kind, "", optional, scope);
+    }
+
+    /// `expr`, for a prop that takes one of `values`.
+    fn exprOf(w: *Walk, raw: []const u8, kind: Kind, values: []const u8, optional: bool, scope: *const Scope) !?[]const u8 {
         const e = std.mem.trim(u8, raw, " \t\r\n");
         if (e.len == 0 or e[0] == '"' or std.ascii.isDigit(e[0]) or e[0] == '-') return null;
         if (std.mem.eql(u8, e, "true") or std.mem.eql(u8, e, "false") or std.mem.eql(u8, e, "null")) return null;
@@ -434,7 +463,7 @@ const Walk = struct {
         const root = rootOf(e);
         if (std.mem.eql(u8, root, "loop") or std.mem.eql(u8, root, "current_user")) return null;
         const path = (try w.map(e, scope)) orelse return null;
-        try w.out.add(.{ .path = path, .line = w.lineOf(e), .kind = kind, .optional = optional, .via = "" });
+        try w.out.add(.{ .path = path, .line = w.lineOf(e), .kind = kind, .values = values, .optional = optional, .via = "" });
         return path;
     }
 
@@ -480,13 +509,13 @@ fn layoutOf(text: []const u8) ?[]const u8 {
 }
 
 /// Writes the manifest as Zig: one `pub const <name> = .{ .{ path, line,
-/// .kind, optional, via }, ... };` per template, inside a struct the
+/// .kind, optional, via, values }, ... };` per template, inside a struct the
 /// generated file names `spider_manifest`.
 pub fn writeZig(out: *std.ArrayList(u8), alc: std.mem.Allocator, name: []const u8, uses: []const Use) !void {
     if (uses.len == 0) return out.print(alc, "        pub const {f} = .{{}};\n", .{std.zig.fmtId(name)});
     try out.print(alc, "        pub const {f} = .{{\n", .{std.zig.fmtId(name)});
     for (uses) |u| {
-        try out.print(alc, "            .{{ \"{f}\", {d}, .{s}, {}, \"{s}\" }},\n", .{ std.zig.fmtString(u.path), u.line, @tagName(u.kind), u.optional, u.via });
+        try out.print(alc, "            .{{ \"{f}\", {d}, .{s}, {}, \"{s}\", \"{s}\" }},\n", .{ std.zig.fmtString(u.path), u.line, @tagName(u.kind), u.optional, u.via, u.values });
     }
     try out.appendSlice(alc, "        };\n");
 }
@@ -633,6 +662,25 @@ test "manifest: a call that does not fit the component's props is a problem for 
     var out: std.ArrayList(u8) = .empty;
     try writeZig(&out, arena.allocator(), "page", uses);
     try t.expect(std.mem.indexOf(u8, out.items, "\\\"1969x\\\" is not") != null);
+}
+
+test "manifest: extra attributes and mixed props are read in the caller; one-of props carry their values" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const sources = [_]Source{
+        .{ .name = "page", .text = "for (books) |b| { <Button label=\"{ b.title }!\" variant=\"{ b.state }\" hx-get=\"/books/{ b.id }\" disabled=\"{ locked }\" name=\"x\" /> }" },
+        .{ .name = "Button", .text = "-- props: label!, variant: a|b = \"a\", ...attrs\n<button { attrs }>{ label }{ name }</button>" },
+        .{ .name = "typo", .text = "<Button label=\"x\" varaint=\"b\" />" },
+    };
+    const uses = try analyzeOne(arena.allocator(), &sources, "page");
+    try t.expect(has(uses, "books[].title", .text));
+    try t.expect(has(uses, "books[].id", .text));
+    try t.expect(has(uses, "locked", .cond));
+    try t.expect(has(uses, "books[].state", .prop_one_of));
+    for (uses) |u| if (u.kind == .prop_one_of) try t.expectEqualStrings("a|b", u.values);
+    for (uses) |u| try t.expect(!std.mem.eql(u8, u.path, "attrs"));
+    try t.expect(has(uses, "<Button> reads `name`, which is not one of its props (it declares: label, variant)", .prop_problem));
+    try t.expect(has(try analyzeOne(arena.allocator(), &sources, "typo"), "<Button> has no prop or attribute `varaint` (it declares: label, variant)", .prop_problem));
 }
 
 test "manifest: what a component reads through a prop given a data path is that path" {

@@ -145,3 +145,68 @@ test "props: a fragment is rendered as a call `<Name />` from the data: defaults
     try t.expectEqualStrings("<b class=\"md\">Piranesi (?)✓</b>", out);
     try t.expectError(error.TemplatePropInvalid, tmpl.renderFragment("Card", .{ .year = 1969 }, t.allocator));
 }
+
+const button =
+    \\-- props: label!, variant: primary|ghost = "primary", ...attrs
+    \\<button class="b-{ variant }" { attrs }>{ label }</button>
+;
+
+test "attrs: what the call gives besides the props, in the caller's scope" {
+    var comps: Comps = .{};
+    defer comps.deinit();
+    try comps.add("Button", button);
+
+    try expectOk(&comps,
+        \\<Button label="Delete" variant="ghost" type="submit" hx-post="/books/{ id }" hx-confirm="Delete { name }?" />
+    , .{ .id = 7, .name = "a \"b\" <c>" },
+        \\<button class="b-ghost" type="submit" hx-post="/books/7" hx-confirm="Delete a &quot;b&quot; &lt;c&gt;?">Delete</button>
+    );
+    try expectOk(&comps, "<Button label=\"Save\" />", .{}, "<button class=\"b-primary\" >Save</button>");
+}
+
+test "attrs: an attribute that is on by being there follows its value" {
+    var comps: Comps = .{};
+    defer comps.deinit();
+    try comps.add("Button", button);
+
+    try expectOk(&comps, "<Button label=\"a\" disabled=\"{ yes }\" hidden=\"{ no }\" autofocus />", .{ .yes = true, .no = false }, "<button class=\"b-primary\" disabled  autofocus>a</button>");
+}
+
+test "attrs: data never adds an attribute nor ends a value" {
+    var comps: Comps = .{};
+    defer comps.deinit();
+    try comps.add("Button", button);
+
+    try expectOk(&comps, "<Button label=\"a\" title='{ t }' data-x=\"{ t }\" />", .{ .t = "' onclick='x\" onload=\"y" }, "<button class=\"b-primary\" title='&#39; onclick=&#39;x&quot; onload=&quot;y' data-x=\"&#39; onclick=&#39;x&quot; onload=&quot;y\">a</button>");
+}
+
+test "attrs: a typo, a class, and a component that takes none are problems" {
+    var comps: Comps = .{};
+    defer comps.deinit();
+    try comps.add("Button", button);
+    try comps.add("Plain", "-- props: label\n<b>{ label }</b>");
+
+    try expectProblem(&comps, "<Button label=\"a\" varaint=\"ghost\" />", .{}, "<button class=\"b-primary\" >a</button>");
+    try expectProblem(&comps, "<Button label=\"a\" class=\"mt-4\" />", .{}, "<button class=\"b-primary\" >a</button>");
+    try expectProblem(&comps, "<Plain label=\"a\" hx-get=\"/x\" />", .{}, "<b>a</b>");
+}
+
+test "one of: a value that is not one of them is a problem, written or from the data" {
+    var comps: Comps = .{};
+    defer comps.deinit();
+    try comps.add("Button", button);
+
+    const State = enum { primary, ghost };
+    try expectOk(&comps, "<Button label=\"a\" variant=\"{ v }\" />", .{ .v = "ghost" }, "<button class=\"b-ghost\" >a</button>");
+    try expectOk(&comps, "<Button label=\"a\" variant=\"{ v }\" />", .{ .v = State.ghost }, "<button class=\"b-ghost\" >a</button>");
+    try expectProblem(&comps, "<Button label=\"a\" variant=\"gost\" />", .{}, "<button class=\"b-gost\" >a</button>");
+    try expectProblem(&comps, "<Button label=\"a\" variant=\"{ v }\" />", .{ .v = "gost" }, "<button class=\"b-gost\" >a</button>");
+}
+
+test "a prop is text with names in it, in either quotes, or just there" {
+    var comps: Comps = .{};
+    defer comps.deinit();
+    try comps.add("Card", card);
+
+    try expectOk(&comps, "<Card title=\"{ a }-{ b }\" size='s{ n }' finished />", .{ .a = "<x>", .b = "y", .n = 1 }, "<b class=\"s1\">&lt;x&gt;-y (?)✓</b>");
+}

@@ -56,6 +56,13 @@ used.
 
 ### Fixed
 
+- **The value of a prop is read as an attribute's.** `href="/books/{ id }"`
+  printed `{ id }`; `title="{ name }!"` stopped the build and, with the
+  templates read from disk, the server; an attribute with no value, in single
+  quotes or as `n={ x }` was left out. A call that is not closed is a template
+  error with its line.
+- **A component inside a component that declares its props keeps its
+  defaults** in a release build, where a prop left out was empty.
 - **Layouts and components may live in any folder.** A template has one name
   in development and in a release build. A component (a PascalCase file)
   outside `templates/` rendered empty in development only; a file under a
@@ -345,6 +352,14 @@ used.
 
 ### Added
 
+- **A component takes extra attributes**: `...attrs` in its `-- props:` line
+  and `{ attrs }` in its element. `<Button label="Save" hx-post="/books/{ id }"
+  disabled="{ locked }" />` gives them, read in the caller's scope; a name that
+  is not an attribute does not compile.
+- **A prop may list the values it takes**: `variant: primary|ghost =
+  "primary"`. Another value does not compile, nor does a Zig enum with another
+  tag.
+- **Templates read enums** (and optional ones), as the tag's name.
 - **A guide to clean code in a Spider app** (`docs/guides/clean-code.md`,
   shipped with the package), with its rules in `llms.txt` and in the
   `AGENTS.md` that `spider new` writes.

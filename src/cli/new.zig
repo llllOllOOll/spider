@@ -261,8 +261,8 @@ test "renderAgentsMd: how the code is written, and its templates only for an app
     defer a.free(api);
 
     inline for (.{ views, api }) |text| try std.testing.expect(has(u8, text, "## How the code is written\n") != null);
-    try std.testing.expect(has(u8, views, "One element is a class") != null);
-    try std.testing.expect(has(u8, api, "One element is a class") == null);
+    try std.testing.expect(has(u8, views, "What repeats is a component") != null);
+    try std.testing.expect(has(u8, api, "What repeats is a component") == null);
 }
 
 test "renderAgentsMd: spider migrate only for a project with a database" {

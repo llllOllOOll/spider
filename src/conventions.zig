@@ -225,13 +225,8 @@ fn checkCalls(report: *Report, decls: *const std.StringHashMapUnmanaged(props_de
             if (decls.get(try componentKey(alc, c.name))) |decl| {
                 const line = try callLine(alc, cursor, tpl.text, c.name);
                 for (c.props) |prop| {
-                    const declared = decl.get(prop.name) orelse {
-                        try report.add(.err, tpl.path, line, "component-props", "<{s}> has no prop `{s}` (it declares: {s})", .{ c.name, prop.name, try decl.names(alc) }, "use a declared prop, or declare it in the component's `-- props:` line");
-                        continue;
-                    };
-                    if (!prop.is_expr and !declared.accepts(prop.value)) {
-                        try report.add(.err, tpl.path, line, "component-props", "prop `{s}` of <{s}> is {s}; \"{s}\" is not", .{ prop.name, c.name, @tagName(declared.kind), prop.value }, "pass a value of that type, or \"{ expr }\"");
-                    }
+                    const message = (try decl.problem(alc, c.name, prop)) orelse continue;
+                    try report.add(.err, tpl.path, line, "component-props", "{s}", .{message}, "use what the component's `-- props:` line declares, or declare it there");
                 }
                 for (decl.props) |declared| {
                     if (!declared.required) continue;
@@ -541,12 +536,20 @@ pub fn checkTemplate(report: *Report, path: []const u8, text: []const u8, styles
         for (bool_attrs) |name| {
             var needle_buf: [32]u8 = undefined;
             const needle = std.fmt.bufPrint(&needle_buf, " {s}=\"{{", .{name}) catch continue;
-            if (std.mem.indexOf(u8, line, needle) != null) {
+            if (std.mem.indexOf(u8, line, needle)) |at| {
+                // A component's is written only when the value is true.
+                if (inComponentTag(text, @intFromPtr(line.ptr) - @intFromPtr(text.ptr) + at)) continue;
                 try report.add(.err, path, line_no, "bool-attr", "`{s}=\"{{ ... }}\"`: a boolean attribute is on whenever it's present, so it stays on when the value is false", .{name}, "write `{{ NAME if (cond) }}` instead, e.g. <input {{ disabled if (locked) }}>");
             }
         }
     }
     try checkInlineSvg(report, path, text);
+}
+
+/// Whether the attribute at `at` is in the tag of a component call.
+fn inComponentTag(text: []const u8, at: usize) bool {
+    const open = std.mem.lastIndexOfScalar(u8, text[0..at], '<') orelse return false;
+    return std.ascii.isUpper(text[open + 1]);
 }
 
 /// The `inline-svg` rule: an `<svg>` is an icon pasted in, unless its tag
@@ -711,6 +714,7 @@ test "checkTemplate: bool-attr — a boolean attribute given { expr } stays on w
         \\<option value="a" selected="{ item.selected }">a</option>
         \\<input { disabled if (locked) } :disabled="busy" required>
         \\<button disabled>x</button>
+        \\<Button label="x" disabled="{ locked }" />
     , "", true);
     try t.expectEqual(@as(usize, 2), r.issues.items.len);
     try t.expectEqualStrings("bool-attr", r.issues.items[0].rule);

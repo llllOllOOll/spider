@@ -28,9 +28,10 @@ fn fieldClass(comptime F: type) Class {
     return switch (@typeInfo(F)) {
         .bool => .boolean,
         .int, .comptime_int, .float, .comptime_float => .number,
+        .@"enum", .enum_literal => .string,
         .@"struct" => .object,
         .optional => |o| switch (@typeInfo(o.child)) {
-            .bool, .int, .comptime_int, .float, .comptime_float => .opt,
+            .@"enum", .bool, .int, .comptime_int, .float, .comptime_float => .opt,
             .pointer => |p| if (p.child == u8 and p.size == .slice) .opt else .unsupported,
             else => .unsupported,
         },
@@ -59,12 +60,13 @@ fn isListItem(comptime E: type) bool {
 
 /// The type a value of field type `F` is handled as: structs by pointer
 /// (no copy), arrays and string literals as slices, comptime numbers as
-/// runtime ones.
+/// runtime ones, an enum as its tag's name.
 fn Norm(comptime F: type) type {
     if (F == RawHtml) return RawHtml;
     return switch (@typeInfo(F)) {
         .comptime_int => i128,
         .comptime_float => f64,
+        .@"enum", .enum_literal => []const u8,
         .@"struct" => *const F,
         .pointer => |p| switch (p.size) {
             .one => switch (@typeInfo(p.child)) {
@@ -181,6 +183,7 @@ fn field(comptime H: type, h: H, comptime name: []const u8) Norm(@FieldType(@typ
     if (comptime isComptimeField(S, name)) {
         switch (@typeInfo(F)) {
             .comptime_int, .comptime_float => return @as(Norm(F), @field(@as(S, undefined), name)),
+            .enum_literal => return @tagName(@field(@as(S, undefined), name)),
             else => {},
         }
         const Static = struct {
@@ -202,6 +205,7 @@ fn isComptimeField(comptime S: type, comptime name: []const u8) bool {
 fn toHandle(comptime F: type, v: *const F) Norm(F) {
     return switch (@typeInfo(F)) {
         .comptime_int, .comptime_float => v.*,
+        .@"enum" => std.enums.tagName(F, v.*) orelse "",
         .@"struct" => if (F == RawHtml) v.* else v,
         .array => v.*[0..],
         .pointer => |p| if (p.size == .one and @typeInfo(p.child) == .array) v.*[0..] else v.*,

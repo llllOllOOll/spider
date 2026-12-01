@@ -132,9 +132,12 @@ pub fn find(arena: Allocator, id: i64) !?Product {
 
 ## Templates
 
-- **One element is a class, structure is a component.** A button that calls
-  the server is `<button class="ui-btn" hx-post="...">`; a form field with its
-  label and its error is `<Field label="Name" error="{ errors.name }">`.
+- **What repeats is a component.** A button, a field with its label and its
+  error, a dialog: `<Button label="Save" hx-post="/books" />`. An element with
+  a style of its own, used once, is a class.
+- A component takes its variants as a list of values, and the attributes of
+  the place it is used in with `...attrs`: a wrong variant or a misspelled name
+  does not compile. A prop per attribute is not needed.
 - Components are PascalCase files. Those of one feature live in its `views/`;
   those any feature may use, in `src/shared/`. A shared component knows
   nothing of the domain: `ProductCard` is a feature's, `EmptyState` is shared.
@@ -153,6 +156,16 @@ pub fn find(arena: Allocator, id: i64) !?Product {
   input, `<details>` for what opens.
 - Nothing fake: no link to a page that does not exist, no made-up name or
   number.
+
+```html
+-- props: label!, variant: primary|ghost|error = "primary", icon = "", ...attrs
+<button class="ui-btn ui-btn-{ variant }" { attrs }>
+    if (icon != "") {
+        <span class="{ icon } size-5" aria-hidden="true"></span>
+    }
+    { label }
+</button>
+```
 
 ```html
 -- props: label!, error = ""

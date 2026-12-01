@@ -3,12 +3,29 @@
 
 const std = @import("std");
 
+/// What a component call writes as `name="value"`.
 pub const Prop = struct {
     name: []const u8,
+    /// As written; of `{ expr }`, the expression.
     value: []const u8,
-    /// Written `attr="{ expr }"`: the value is looked up in the caller's
-    /// context. A literal `attr="text"` never is.
-    is_expr: bool = false,
+    form: Form = .literal,
+    /// The value of a `mixed` prop, parsed.
+    parts: []Node = &.{},
+    /// The quotes the value was written in.
+    quote: u8 = '"',
+
+    pub const Form = enum {
+        /// Text, not looked up: `size="sm"`.
+        literal,
+        /// The value of a name of the caller: `title="{ book.title }"`.
+        expr,
+        /// Text with `{ }` or an `if` in it: `href="/books/{ id }"`.
+        mixed,
+        /// No value, which is "true": `disabled`.
+        bare,
+        /// `{ attrs }`: the extra attributes the caller itself was given.
+        spread,
+    };
 };
 
 pub const Node = union(enum) {
@@ -44,6 +61,13 @@ pub const Node = union(enum) {
     },
 };
 
+pub fn freeProp(prop: Prop, alc: std.mem.Allocator) void {
+    alc.free(prop.name);
+    alc.free(prop.value);
+    for (prop.parts) |part| freeNode(part, alc);
+    alc.free(prop.parts);
+}
+
 pub fn freeNode(node: Node, alc: std.mem.Allocator) void {
     switch (node) {
         .text => |s| alc.free(s),
@@ -69,10 +93,7 @@ pub fn freeNode(node: Node, alc: std.mem.Allocator) void {
         },
         .component => |comp| {
             alc.free(comp.name);
-            for (comp.props) |prop| {
-                alc.free(prop.name);
-                alc.free(prop.value);
-            }
+            for (comp.props) |prop| freeProp(prop, alc);
             alc.free(comp.props);
             if (comp.slot_content) |sc| alc.free(sc);
         },

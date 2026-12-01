@@ -1,6 +1,10 @@
-- One element is a class (`<button class="ui-btn" hx-post="...">`), structure
-  is a component (`<Field label="Name">`). A shared component knows nothing of
-  the domain: `ProductCard` is its feature's, `EmptyState` is shared.
+- What repeats is a component (`<Field label="Name">`,
+  `<Button label="Save" hx-post="/books" />`); an element with a style of its
+  own, used once, is a class. A shared component knows nothing of the domain:
+  `ProductCard` is its feature's, `EmptyState` is shared.
+- A component lists the values of a variant (`variant: primary|ghost =
+  "primary"`) and takes the attributes of where it is used with `...attrs`,
+  written `{ attrs }` in its element.
 - Attributes in one order: what the element is, its data, htmx, Alpine.
 - One form for creating and editing. JavaScript of one expression stays in the
   HTML; more goes to `public/js`.

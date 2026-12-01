@@ -11,6 +11,7 @@ const parser_mod = @import("parser.zig");
 const embedded = @import("embedded.zig");
 const parsed_cache = @import("parsed_cache.zig");
 const props_decl = @import("props_decl.zig");
+const component_attrs = @import("component_attrs.zig");
 
 const Node = ast.Node;
 const freeNode = ast.freeNode;
@@ -292,17 +293,11 @@ pub fn renderNode(node: Node, ctx: *Context, alc: std.mem.Allocator, result: *st
             var comp_ctx = ctx.child();
             defer comp_ctx.deinit(alc);
 
+            const decl: ?props_decl.Decl = if (state.componentSource(comp.name)) |src| try state.componentDecl(alc, comp.name, src) else null;
+
             for (comp.props) |prop| {
-                if (!prop.is_expr) {
-                    // A literal prop is template source, like the markup around it.
-                    try comp_ctx.set(alc, prop.name, Value{ .html = try alc.dupe(u8, prop.value) });
-                } else if (resolveValue(ctx, prop.value)) |val| {
-                    try comp_ctx.set(alc, prop.name, try dupeValue(alc, val));
-                } else {
-                    // Nothing by that name: empty, as `{ expr }` is.
-                    if (undeclared(ctx, prop.value)) try state.notFound(alc, "name", prop.value);
-                    try comp_ctx.set(alc, prop.name, Value{ .string = try alc.dupe(u8, "") });
-                }
+                if (decl) |d| if (d.isAttribute(prop)) continue;
+                try comp_ctx.set(alc, prop.name, try propValue(prop, ctx, alc, state));
             }
 
             // A component that declares its props sees only those (given,
@@ -312,14 +307,12 @@ pub fn renderNode(node: Node, ctx: *Context, alc: std.mem.Allocator, result: *st
             // sees the caller's names.
             var closed_to: ?[]const []const u8 = null;
             defer if (closed_to) |names| alc.free(names);
-            if (state.componentSource(comp.name)) |src| {
-                if (try state.componentDecl(alc, comp.name, src)) |decl| {
-                    try applyPropsDecl(state, alc, comp.name, comp.props, decl, ctx, &comp_ctx);
-                    const names = try alc.alloc([]const u8, decl.props.len + 1);
-                    for (decl.props, 0..) |p, i| names[i] = p.name;
-                    names[decl.props.len] = "current_user";
-                    closed_to = names;
-                }
+            if (decl) |d| {
+                try applyPropsDecl(state, alc, comp.name, comp.props, d, ctx, &comp_ctx);
+                const names = try alc.alloc([]const u8, d.props.len + 1);
+                for (d.props, 0..) |p, i| names[i] = p.name;
+                names[d.props.len] = "current_user";
+                closed_to = names;
             }
 
             state.stack[state.depth] = comp.name;
@@ -343,6 +336,12 @@ pub fn renderNode(node: Node, ctx: *Context, alc: std.mem.Allocator, result: *st
                 }
                 try comp_ctx.set(alc, "slot", Value{ .html = try slot_buf.toOwnedSlice(alc) });
             }
+
+            // After the slot content, whose `attrs` are the caller's.
+            if (decl) |d| if (d.attrs) {
+                const attrs = try renderAttributes(comp.props, d, ctx, alc, state);
+                try comp_ctx.set(alc, "attrs", Value{ .html = attrs });
+            };
 
             comp_ctx.pass_through = closed_to;
             for (comp_nodes) |n| {
@@ -378,6 +377,36 @@ pub fn renderNode(node: Node, ctx: *Context, alc: std.mem.Allocator, result: *st
     }
 }
 
+/// The value of a prop of a component call, read in the caller. The caller
+/// of this function owns it.
+fn propValue(prop: ast.Prop, caller: *Context, alc: std.mem.Allocator, state: *RenderState) !Value {
+    switch (prop.form) {
+        // A literal prop is template source, like the markup around it.
+        .literal, .bare => return .{ .html = try alc.dupe(u8, prop.value) },
+        .mixed => return .{ .html = try renderToText(prop.parts, caller, alc, state) },
+        .expr, .spread => {
+            if (resolveValue(caller, prop.value)) |value| return dupeValue(alc, value);
+            // Nothing by that name: empty, as `{ expr }` is.
+            if (undeclared(caller, prop.value)) try state.notFound(alc, "name", prop.value);
+            return .{ .string = try alc.dupe(u8, "") };
+        },
+    }
+}
+
+/// The extra attributes of a component call, as `{ attrs }` writes them.
+fn renderAttributes(props: []const ast.Prop, decl: props_decl.Decl, caller: *Context, alc: std.mem.Allocator, state: *RenderState) ![]const u8 {
+    var arena: std.heap.ArenaAllocator = .init(alc);
+    defer arena.deinit();
+    return renderToText(try component_attrs.nodes(arena.allocator(), props, decl), caller, alc, state);
+}
+
+fn renderToText(nodes: []const Node, ctx: *Context, alc: std.mem.Allocator, state: *RenderState) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alc);
+    for (nodes) |n| try renderNode(n, ctx, alc, &out, state);
+    return out.toOwnedSlice(alc);
+}
+
 /// A component that declares its props (`-- props:`): checks the call
 /// against the declaration and fills what the call leaves out. Reports, in
 /// the caller: a prop the component does not declare, a literal of the
@@ -389,18 +418,16 @@ pub fn renderNode(node: Node, ctx: *Context, alc: std.mem.Allocator, result: *st
 // internal: also run by Template.renderFragment, for the component it renders.
 pub fn applyPropsDecl(state: *RenderState, alc: std.mem.Allocator, comp_name: []const u8, given: []const ast.Prop, decl: props_decl.Decl, caller: *Context, comp_ctx: *Context) !void {
     for (given) |prop| {
-        const declared = decl.get(prop.name) orelse {
-            const names = try decl.names(alc);
-            defer alc.free(names);
-            try state.propProblem(alc, "<{s}> has no prop `{s}` (it declares: {s})", .{ comp_name, prop.name, names });
-            continue;
-        };
-        if (prop.is_expr) continue; // an expression's type: checked at build time by c.view
-        if (!declared.accepts(prop.value)) {
-            try state.propProblem(alc, "prop `{s}` of <{s}> is {s}; \"{s}\" is not", .{ prop.name, comp_name, @tagName(declared.kind), prop.value });
-        } else if (declared.kind == .bool) {
-            try comp_ctx.set(alc, prop.name, Value{ .boolean = std.mem.eql(u8, prop.value, "true") });
+        if (state.strict != .off) {
+            if (try decl.problem(alc, comp_name, prop)) |message| {
+                defer alc.free(message);
+                try state.propProblem(alc, "{s}", .{message});
+            }
         }
+        const declared = decl.get(prop.name) orelse continue;
+        const is_bool_literal = declared.kind == .bool and prop.form != .expr and declared.accepts(prop.value);
+        if (is_bool_literal) try comp_ctx.set(alc, prop.name, Value{ .boolean = std.mem.eql(u8, prop.value, "true") });
+        if (prop.form == .expr or prop.form == .mixed) try checkValue(state, alc, comp_name, declared, comp_ctx);
     }
     for (decl.props) |declared| {
         var passed = false;
@@ -425,6 +452,18 @@ pub fn applyPropsDecl(state: *RenderState, alc: std.mem.Allocator, comp_name: []
             try comp_ctx.set(alc, declared.name, .none);
         }
     }
+}
+
+/// Reports a value from the data that is not one of those the prop takes. (A
+/// literal, and a Zig enum, are checked when the app compiles.)
+fn checkValue(state: *RenderState, alc: std.mem.Allocator, comp_name: []const u8, declared: props_decl.Prop, comp_ctx: *const Context) !void {
+    if (state.strict == .off or declared.kind != .one_of) return;
+    const text = switch (comp_ctx.get(declared.name) orelse return) {
+        .string, .html => |s| s,
+        else => return,
+    };
+    if (declared.accepts(text)) return;
+    try state.propProblem(alc, "prop `{s}` of <{s}> is one of {s}; \"{s}\" is not", .{ declared.name, comp_name, declared.values, text });
 }
 
 // Resolves a dotted/bracketed path against the context, walking through

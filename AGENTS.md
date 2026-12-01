@@ -148,6 +148,11 @@ src/render/           template engine: parser → AST → renderer; escaping, Ra
                       generated file); check_view.zig compares it with the
                       data type in c.view
   props_decl.zig      a component's `-- props:` line
+  component_tag.zig   a component call, parsed; component_attrs.zig the extra
+                      attributes it gives (`...attrs`), as nodes the
+                      interpreter, Elroy and the manifest share;
+                      html_attributes.zig which names are attributes
+  template_name.zig   the name a template file is called by
   parsed_cache.zig    embedded templates parsed once, at listen()
 src/ws/               Hub (SSE/WS fan-out, channels, replay), Sse, Ws
 src/binding/          form + multipart parsing

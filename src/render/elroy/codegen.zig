@@ -19,6 +19,7 @@ const std = @import("std");
 const ast = @import("../ast.zig");
 const parser_mod = @import("../parser.zig");
 const props_decl = @import("../props_decl.zig");
+const component_attrs = @import("../component_attrs.zig");
 const template_name = @import("../template_name.zig");
 
 const Node = ast.Node;
@@ -39,6 +40,9 @@ const Binding = struct {
         prop_path: []const u8,
         /// Declared, left out by the call: the caller's value, else this.
         declared: []const u8,
+        /// Markup the call writes: these nodes in the caller's scope, in a
+        /// buffer of this name.
+        buffer: struct { name: []const u8, nodes: []const Node },
     },
     /// Frames the caller sees (for `prop_path` and `declared`).
     caller_depth: usize = 0,
@@ -56,8 +60,8 @@ const Frame = struct {
     loop_used: bool = false,
     /// A component or a layout: names it adds.
     bindings: std.ArrayList(Binding) = .empty,
-    /// While a component's own slot content compiles, its `slot` binding is
-    /// not there yet (the content sees the caller's `slot`).
+    /// While a component's own slot content compiles, its `slot` and `attrs`
+    /// are not there yet (the content sees the caller's).
     hide_slot: bool = false,
     /// The bottom frame of a component or layout function: every name not
     /// found above it is a field of the function's `scope` argument.
@@ -205,7 +209,7 @@ const Gen = struct {
             }
             for (f.bindings.items) |*b| {
                 if (!std.mem.eql(u8, b.name, name)) continue;
-                if (f.hide_slot and std.mem.eql(u8, name, "slot")) continue;
+                if (f.hide_slot and (std.mem.eql(u8, name, "slot") or std.mem.eql(u8, name, "attrs"))) continue;
                 try g.use(b);
                 return .{ .handle = b.ident, .path = rest };
             }
@@ -228,6 +232,7 @@ const Gen = struct {
         b.ident = try std.fmt.allocPrint(g.alc, "__b{d}", .{g.newId()});
         b.def = switch (b.kind) {
             .expr => |e| e,
+            .buffer => |buffer| try std.fmt.allocPrint(g.alc, "E.html({s}.written())", .{buffer.name}),
             .prop_path => |p| blk: {
                 if (std.mem.indexOfScalar(u8, p, '[') != null) return error.Unsupported;
                 const r = try g.rootIn(p, b.caller_depth);
@@ -373,18 +378,28 @@ const Gen = struct {
         const caller_depth = g.frames.items.len;
         const frame = try g.alc.create(Frame);
         frame.* = .{ .id = g.newId() };
-        for (c.props) |prop| {
+        for (c.props, 0..) |prop, i| {
+            if (decl) |d| if (d.isAttribute(prop)) continue;
             var b: Binding = .{ .name = prop.name, .kind = undefined, .caller_depth = caller_depth };
             const declared_bool = if (decl) |d| (if (d.get(prop.name)) |dp| dp.kind == .bool and dp.accepts(prop.value) else false) else false;
-            if (prop.is_expr) {
-                b.kind = .{ .prop_path = trimWhitespace(prop.value) };
-            } else if (declared_bool) {
-                b.kind = .{ .expr = if (std.mem.eql(u8, prop.value, "true")) "true" else "false" };
-            } else {
-                b.kind = .{ .expr = try std.fmt.allocPrint(g.alc, "E.html(\"{f}\")", .{std.zig.fmtString(prop.value)}) };
+            switch (prop.form) {
+                .expr, .spread => b.kind = .{ .prop_path = trimWhitespace(prop.value) },
+                .mixed => b.kind = .{ .buffer = .{ .name = try std.fmt.allocPrint(g.alc, "__m{d}_{d}", .{ frame.id, i }), .nodes = prop.parts } },
+                .literal, .bare => b.kind = .{ .expr = if (declared_bool)
+                    prop.value
+                else
+                    try std.fmt.allocPrint(g.alc, "E.html(\"{f}\")", .{std.zig.fmtString(prop.value)}) },
             }
             try frame.bindings.append(g.alc, b);
         }
+        if (decl) |d| if (d.attrs) {
+            const list = try component_attrs.nodes(g.alc, c.props, d);
+            try frame.bindings.append(g.alc, .{
+                .name = "attrs",
+                .kind = .{ .buffer = .{ .name = try std.fmt.allocPrint(g.alc, "__a{d}", .{frame.id}), .nodes = list } },
+                .caller_depth = caller_depth,
+            });
+        };
         if (decl) |d| for (d.props) |dp| {
             const given = for (c.props) |prop| {
                 if (std.mem.eql(u8, prop.name, dp.name)) break true;
@@ -415,7 +430,7 @@ const Gen = struct {
                     if (std.mem.eql(u8, b.name, f)) break true;
                 } else false;
                 if (!bound) {
-                    try args.print(g.alc, "const __v{d}_{d} = E.none;\n", .{ frame.id, i });
+                    try args.print(g.alc, "const __v{d}_{d} = E.Missing{{}};\n", .{ frame.id, i });
                     continue;
                 }
             }
@@ -436,9 +451,21 @@ const Gen = struct {
         };
         _ = g.frames.pop();
 
+        // What the call writes in the caller's scope: a prop of text with
+        // `{ }` in it, the extra attributes.
+        var buffers: std.ArrayList(u8) = .empty;
+        for (frame.bindings.items) |b| {
+            if (b.used and b.kind == .buffer) try g.buffered(&buffers, b.kind.buffer.name, b.kind.buffer.nodes);
+        }
+
         try out.appendSlice(g.alc, "{\n");
-        try out.appendSlice(g.alc, slot_code.items);
-        for (frame.bindings.items) |b| if (b.used) try out.print(g.alc, "const {s} = {s};\n", .{ b.ident, b.def });
+        try out.appendSlice(g.alc, buffers.items);
+        // The slot content may read a prop, so it comes after them.
+        for (frame.bindings.items, 0..) |b, i| {
+            const is_slot = if (slot_index) |si| si == i else false;
+            if (is_slot) try out.appendSlice(g.alc, slot_code.items);
+            if (b.used) try out.print(g.alc, "const {s} = {s};\n", .{ b.ident, b.def });
+        }
         try out.appendSlice(g.alc, args.items);
         try g.callFunction(out, info, frame.id);
         try out.appendSlice(g.alc, "}\n");
@@ -476,8 +503,6 @@ const Gen = struct {
 
     // ── layouts ──────────────────────────────────────────────────────
 
-    /// `extends "layout"`: the page's sections, each to a buffer, then the
-    /// layout with them as `slot` and `slot_<name>`.
     /// The layout's source, as the renderer finds it: the name as written,
     /// else as a view is called (`admin/shell` is `admin_shell`).
     fn findLayout(g: *Gen, name: []const u8) ?[]const u8 {
@@ -487,6 +512,8 @@ const Gen = struct {
         return g.inline_components.get(key) orelse g.sources.get(key);
     }
 
+    /// `extends "layout"`: the page's sections, each to a buffer, then the
+    /// layout with them as `slot` and `slot_<name>`.
     fn layout(g: *Gen, out: *std.ArrayList(u8), layout_src: []const u8, layout_name: []const u8, page: []const Node) Error!void {
         // Sections in order; a name given twice keeps the last one.
         var keys: std.ArrayList([]const u8) = .empty;

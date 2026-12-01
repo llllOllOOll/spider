@@ -221,7 +221,9 @@ fn fieldValue(alc: std.mem.Allocator, value: anytype) std.mem.Allocator.Error!?V
     } else if (field_info == .optional) {
         if (value) |unwrapped| {
             const inner_info = @typeInfo(@TypeOf(unwrapped));
-            if (inner_info == .pointer) {
+            if (inner_info == .@"enum") {
+                return Value{ .string = try alc.dupe(u8, std.enums.tagName(@TypeOf(unwrapped), unwrapped) orelse "") };
+            } else if (inner_info == .pointer) {
                 const ptr = inner_info.pointer;
                 if (ptr.child == u8 and ptr.size == .slice) {
                     return Value{ .string = try alc.dupe(u8, unwrapped) };
@@ -236,6 +238,10 @@ fn fieldValue(alc: std.mem.Allocator, value: anytype) std.mem.Allocator.Error!?V
                 return Value{ .string = str };
             }
         } else return .none;
+    } else if (field_info == .@"enum") {
+        return Value{ .string = try alc.dupe(u8, std.enums.tagName(@TypeOf(value), value) orelse "") };
+    } else if (field_info == .enum_literal) {
+        return Value{ .string = try alc.dupe(u8, @tagName(value)) };
     } else if (field_info == .bool) {
         return Value{ .boolean = value };
     } else if (field_info == .int or field_info == .comptime_int) {

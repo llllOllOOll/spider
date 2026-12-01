@@ -6,8 +6,8 @@ const std = @import("std");
 const props_decl = @import("props_decl.zig");
 const builtin = @import("builtin");
 const ast = @import("ast.zig");
+const component_tag = @import("component_tag.zig");
 const Node = ast.Node;
-const Prop = ast.Prop;
 
 fn isUpperCase(c: u8) bool {
     return c >= 'A' and c <= 'Z';
@@ -104,14 +104,6 @@ fn findBlockEnd(str: []const u8, start: usize) ?usize {
         i += 1;
     }
     return null;
-}
-
-fn trimString(s: []const u8) []const u8 {
-    var start: usize = 0;
-    var end: usize = s.len;
-    while (start < s.len and (s[start] == ' ' or s[start] == '\n' or s[start] == '\r')) start += 1;
-    while (end > start and (s[end - 1] == ' ' or s[end - 1] == '\n' or s[end - 1] == '\r')) end -= 1;
-    return s[start..end];
 }
 
 pub const Parser = struct {
@@ -213,7 +205,7 @@ pub const Parser = struct {
     }
 
     fn parseComponent(p: *Parser) !Node {
-        return parseComponentNode(p.alc, p.template, &p.pos);
+        return component_tag.parse(p.alc, p.template, &p.pos);
     }
 
     fn parseIf(p: *Parser) !Node {
@@ -419,7 +411,7 @@ fn opensInterpolation(str: []const u8, pos: usize) bool {
 }
 
 /// A name or a path (`a`, `a.b`, `a[0].b`), with an optional `?? "default"`.
-fn isPlainExpr(expr_raw: []const u8) bool {
+pub fn isPlainExpr(expr_raw: []const u8) bool {
     var expr = std.mem.trim(u8, expr_raw, " ");
     if (std.mem.indexOf(u8, expr, " ?? ")) |i| {
         const def = std.mem.trim(u8, expr[i + 4 ..], " ");
@@ -433,7 +425,7 @@ fn isPlainExpr(expr_raw: []const u8) bool {
     return true;
 }
 
-fn isJsAttributeName(name: []const u8) bool {
+pub fn isJsAttributeName(name: []const u8) bool {
     if (name.len == 0) return false;
     if (name[0] == '@' or name[0] == ':') return true;
     if (std.mem.startsWith(u8, name, "x-") or std.mem.startsWith(u8, name, "hx-on")) return true;
@@ -444,99 +436,10 @@ pub fn skipWhitespace(template: []const u8, pos: *usize) void {
     while (pos.* < template.len and (template[pos.*] == ' ' or template[pos.*] == '\n' or template[pos.*] == '\r' or template[pos.*] == '\t')) pos.* += 1;
 }
 
-pub fn parseComponentNode(alc: std.mem.Allocator, template: []const u8, pos: *usize) !Node {
-    pos.* += 1;
-
-    const name_start = pos.*;
-    while (pos.* < template.len and template[pos.*] != ' ' and template[pos.*] != '/' and template[pos.*] != '>' and template[pos.*] != '\n') {
-        pos.* += 1;
-    }
-    const name = try alc.dupe(u8, template[name_start..pos.*]);
-
-    var props: std.ArrayList(Prop) = .empty;
-    defer props.deinit(alc);
-
-    skipWhitespace(template, pos);
-
-    while (pos.* < template.len and template[pos.*] != '/' and template[pos.*] != '>') {
-        const prop_name_start = pos.*;
-        while (pos.* < template.len and template[pos.*] != '=' and template[pos.*] != ' ' and template[pos.*] != '/' and template[pos.*] != '>' and template[pos.*] != '\n' and template[pos.*] != '\r' and template[pos.*] != '\t') {
-            pos.* += 1;
-        }
-        const prop_name = try alc.dupe(u8, template[prop_name_start..pos.*]);
-
-        skipWhitespace(template, pos);
-
-        if (pos.* < template.len and template[pos.*] == '=') {
-            pos.* += 1;
-
-            skipWhitespace(template, pos);
-
-            if (pos.* < template.len and template[pos.*] == '"') {
-                pos.* += 1;
-                if (pos.* < template.len and template[pos.*] == '{') {
-                    pos.* += 1;
-                    const val_start = pos.*;
-                    while (pos.* < template.len) {
-                        if (std.mem.startsWith(u8, template[pos.*..], "}\"")) {
-                            break;
-                        }
-                        pos.* += 1;
-                    }
-                    const prop_value_raw = template[val_start..pos.*];
-                    const prop_value = trimString(prop_value_raw);
-                    pos.* += 2;
-                    try props.append(alc, Prop{ .name = prop_name, .value = try alc.dupe(u8, prop_value), .is_expr = true });
-                } else {
-                    const val_start = pos.*;
-                    while (pos.* < template.len and template[pos.*] != '"') pos.* += 1;
-                    const prop_value = template[val_start..pos.*];
-                    pos.* += 1;
-                    try props.append(alc, Prop{ .name = prop_name, .value = try alc.dupe(u8, prop_value) });
-                }
-            } else {
-                alc.free(prop_name);
-            }
-        } else {
-            alc.free(prop_name);
-        }
-
-        skipWhitespace(template, pos);
-    }
-
-    var self_closing = false;
-    var slot_content: ?[]const u8 = null;
-
-    if (pos.* < template.len and template[pos.*] == '/') {
-        pos.* += 1;
-        self_closing = true;
-    }
-
-    if (pos.* < template.len and template[pos.*] == '>') {
-        pos.* += 1;
-    }
-
-    if (!self_closing) {
-        const slot_start = pos.*;
-        const close_tag = try std.fmt.allocPrint(alc, "</{s}>", .{name});
-        defer alc.free(close_tag);
-
-        if (std.mem.indexOf(u8, template[pos.*..], close_tag)) |idx| {
-            const content = trimWhitespace(template[slot_start..(pos.* + idx)]);
-            if (content.len > 0) {
-                slot_content = try alc.dupe(u8, content);
-            }
-            pos.* += idx + close_tag.len;
-        }
-    }
-
-    return Node{ .component = .{ .name = name, .props = try props.toOwnedSlice(alc), .self_closing = self_closing, .slot_content = slot_content } };
-}
-
 // Parses one complete if/else-if*/else? chain from str[pos.*..].
 // On entry pos.* points at "if (". On return pos.* is past the chain.
 // Handles arbitrary-depth else if chains via recursion.
-const ParseError = error{ UnclosedParen, ExpectedBrace, UnclosedBrace, UnclosedInterpolation, UnclosedCapture, ExpectedCapture, InvalidPropsHeader } || std.mem.Allocator.Error;
+pub const ParseError = error{ BadComponentTag, UnclosedParen, ExpectedBrace, UnclosedBrace, UnclosedInterpolation, UnclosedCapture, ExpectedCapture, InvalidPropsHeader } || std.mem.Allocator.Error;
 
 pub fn parseIfNode(alc: std.mem.Allocator, str: []const u8, pos: *usize) ParseError!Node {
     const at = str[pos.*..];
@@ -588,7 +491,7 @@ pub fn parseIfNode(alc: std.mem.Allocator, str: []const u8, pos: *usize) ParseEr
 /// The node for what a `{ ... }` holds, at the top of a template and in the
 /// body of an `if` or a `for` alike (the body of a `for` once ignored the
 /// `{ word if (cond) }` sugar, so a loop variable never set it).
-fn exprNode(alc: std.mem.Allocator, expr_raw: []const u8) ParseError!Node {
+pub fn exprNode(alc: std.mem.Allocator, expr_raw: []const u8) ParseError!Node {
     const trimmed_expr = trimWhitespace(expr_raw);
     // `{ disabled if (locked) }` / `{ "ui-btn-active" if (tab == "home") }`:
     // the word or string only when the condition holds — boolean
@@ -632,7 +535,7 @@ fn exprNode(alc: std.mem.Allocator, expr_raw: []const u8) ParseError!Node {
     return Node{ .interpolation = try alc.dupe(u8, expr_raw) };
 }
 
-pub fn parseTextNodes(alc: std.mem.Allocator, str: []const u8) ![]Node {
+pub fn parseTextNodes(alc: std.mem.Allocator, str: []const u8) ParseError![]Node {
     // FIX: If the entire content is a quoted string literal, emit it as plain text without quotes.
     const trimmed = trimWhitespace(str);
     if (trimmed.len >= 2 and trimmed[0] == '"' and trimmed[trimmed.len - 1] == '"') {
@@ -743,7 +646,7 @@ pub fn parseTextNodes(alc: std.mem.Allocator, str: []const u8) ![]Node {
             const body = try parseTextNodes(alc, body_str);
             try nodes.append(alc, Node{ .for_node = .{ .iterable = iterable, .capture = capture, .body = body } });
         } else if (pos < str.len and str[pos] == '<' and pos + 1 < str.len and isUpperCase(str[pos + 1])) {
-            const node = try parseComponentNode(alc, str, &pos);
+            const node = try component_tag.parse(alc, str, &pos);
             try nodes.append(alc, node);
         } else {
             const start = pos;
@@ -807,7 +710,8 @@ fn suffixIf(expr: []const u8) ?struct { text: []const u8, cond: []const u8 } {
 // ── Syntax errors: where, what, and the form that works ─────────────────
 
 /// What a syntax error was, for its message.
-const Kind = enum {
+pub const Kind = enum {
+    component_tag,
     inline_if,
     if_brace,
     for_brace,
@@ -826,10 +730,11 @@ const Kind = enum {
 threadlocal var last_kind: ?Kind = null;
 threadlocal var last_at: []const u8 = "";
 
-fn fail(kind: Kind, at: []const u8) ParseError {
+pub fn fail(kind: Kind, at: []const u8) ParseError {
     last_kind = kind;
     last_at = at;
     return switch (kind) {
+        .component_tag => error.BadComponentTag,
         .inline_if, .if_brace, .for_brace => error.ExpectedBrace,
         .unclosed_block => error.UnclosedBrace,
         .unclosed_interpolation => error.UnclosedInterpolation,
@@ -841,7 +746,7 @@ fn fail(kind: Kind, at: []const u8) ParseError {
 }
 
 /// The index of the `)` closing the `(` just before `from`, or null.
-fn closeParen(str: []const u8, from: usize) ?usize {
+pub fn closeParen(str: []const u8, from: usize) ?usize {
     var depth: usize = 0;
     var i = from;
     while (i < str.len) : (i += 1) {
@@ -881,6 +786,7 @@ pub fn failure(alc: std.mem.Allocator, source: []const u8) !?Failure {
     const line = if (in_source) 1 + std.mem.count(u8, source[0..offset], "\n") else 0;
     const rest = if (in_source) restOfLine(source[offset..]) else "";
     return switch (kind) {
+        .component_tag => .{ .line = line, .snippet = rest, .message = "this component call is not closed, or has something that is not `name=\"value\"`", .fix = "<Name prop=\"text\" other=\"{ value }\" flag />  (an `if` goes around the call, or inside a value)" },
         .inline_if => .{
             .line = line,
             .snippet = if (in_source) try std.fmt.allocPrint(alc, "{{ {s} }}", .{last_at}) else "",
@@ -894,7 +800,7 @@ pub fn failure(alc: std.mem.Allocator, source: []const u8) !?Failure {
         .unclosed_paren => .{ .line = line, .snippet = rest, .message = "the `(` of this `if` or `for` is never closed", .fix = "close the condition with `)`" },
         .expected_capture => .{ .line = line, .snippet = rest, .message = "`for (...)` needs a name for each item", .fix = "for (items) |item| { ... }" },
         .unclosed_capture => .{ .line = line, .snippet = rest, .message = "the item name of this `for` is not closed with `|`", .fix = "for (items) |item| { ... }" },
-        .props_header => .{ .line = line, .snippet = rest, .message = "this `-- props:` line does not declare props the way Spider reads them", .fix = "-- props: name!, title, year: int, done: bool = false, size = \"md\"  (`!` required; types string, int, bool; a default must fit its type)" },
+        .props_header => .{ .line = line, .snippet = rest, .message = "this `-- props:` line does not declare props the way Spider reads them", .fix = "-- props: name!, title, year: int, done: bool = false, size = \"md\"  (`!` required; types string, int, bool or a list of values, `small|large`; a default must fit its type; `...attrs` at the end takes extra attributes)" },
     };
 }
 

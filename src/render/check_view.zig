@@ -19,9 +19,11 @@ fn classOf(comptime T: type) Class {
     return switch (@typeInfo(T)) {
         .bool => .boolean,
         .int, .comptime_int, .float, .comptime_float => .number,
+        .@"enum", .enum_literal => .string,
         .@"struct" => .object,
         .optional => |o| switch (@typeInfo(o.child)) {
             .bool => .boolean,
+            .@"enum" => .string,
             .int, .comptime_int, .float, .comptime_float => .number,
             .pointer => |p| if (p.child == u8 and p.size == .slice) .string else .unsupported,
             else => .unsupported,
@@ -109,7 +111,7 @@ fn problemsAs(comptime Data: type, comptime label: []const u8, comptime file: []
     // same line, so the others are not compared.
     var said: []const struct { usize, []const u8 } = &.{};
     for (uses) |u| {
-        if (checkUse(Data, label, file, u[0], u[1], u[2], u[3], u[4])) |msg| {
+        if (checkUse(Data, label, file, u[0], u[1], u[2], u[3], u[4], valuesOf(u))) |msg| {
             // The same name read twice on a line (`if (x) { x }`): once.
             const repeat = for (said) |s| {
                 if (s[0] == u[1] and std.mem.eql(u8, s[1], msg)) break true;
@@ -139,7 +141,7 @@ pub fn problem(comptime Data: type, comptime view: []const u8, comptime uses: an
     const label = "view \"" ++ view ++ "\"";
     if (@typeInfo(Data) != .@"struct") return label ++ ": the data must be a struct, like .{ .title = t }; got " ++ @typeName(Data);
     for (uses) |u| {
-        if (checkUse(Data, label, "", u[0], u[1], u[2], u[3], u[4])) |msg| return msg;
+        if (checkUse(Data, label, "", u[0], u[1], u[2], u[3], u[4], valuesOf(u))) |msg| return msg;
     }
     return null;
 }
@@ -176,8 +178,8 @@ fn isProp(comptime kind: anytype) bool {
     return kind == .prop_int or kind == .prop_bool or kind == .prop_string or kind == .prop_any;
 }
 
-fn checkUse(comptime Data: type, comptime label: []const u8, comptime file: []const u8, comptime path: []const u8, comptime line: usize, comptime kind: anytype, comptime optional: bool, comptime via: []const u8) ?[]const u8 {
-    const msg = useProblem(Data, path, kind, optional, via) orelse return null;
+fn checkUse(comptime Data: type, comptime label: []const u8, comptime file: []const u8, comptime path: []const u8, comptime line: usize, comptime kind: anytype, comptime optional: bool, comptime via: []const u8, comptime values: []const u8) ?[]const u8 {
+    const msg = useProblem(Data, path, kind, optional, via, values) orelse return null;
     // `views/home.html:7: view "home"`, or `view "home", line 7` when the
     // file is not known. Built only for a problem: it costs comptime
     // branches, and a big app has thousands of uses.
@@ -187,8 +189,13 @@ fn checkUse(comptime Data: type, comptime label: []const u8, comptime file: []co
         (if (via.len > 0) " (in <" ++ chainText(via) ++ ">)" else "") ++ ": " ++ msg;
 }
 
+/// The values the prop of a use takes; "" for any other use.
+fn valuesOf(comptime u: anytype) []const u8 {
+    return if (u.len > 5) u[5] else "";
+}
+
 /// What is wrong with one use, without where it is; null when it fits.
-fn useProblem(comptime Data: type, comptime path: []const u8, comptime kind: anytype, comptime optional: bool, comptime via: []const u8) ?[]const u8 {
+fn useProblem(comptime Data: type, comptime path: []const u8, comptime kind: anytype, comptime optional: bool, comptime via: []const u8, comptime values: []const u8) ?[]const u8 {
     const where = "";
     // A call that does not fit its component's `-- props:` line: `path` is
     // the message, whatever the data.
@@ -234,9 +241,33 @@ fn useProblem(comptime Data: type, comptime path: []const u8, comptime kind: any
         .prop_int => if (cls != .number) where ++ "`" ++ path ++ "` goes to an int prop but is " ++ @typeName(T) else null,
         .prop_bool => if (cls != .boolean) where ++ "`" ++ path ++ "` goes to a bool prop but is " ++ @typeName(T) else null,
         .prop_string => if (cls != .string and cls != .html) where ++ "`" ++ path ++ "` goes to a string prop but is " ++ @typeName(T) else null,
+        .prop_one_of => oneOfProblem(T, path, values),
         .cond, .prop_any => null,
         else => "unknown manifest kind",
     };
+}
+
+/// A value given to a prop that takes one of `values`: every tag of an enum
+/// is one of them. Text is checked when it is rendered.
+fn oneOfProblem(comptime T: type, comptime path: []const u8, comptime values: []const u8) ?[]const u8 {
+    if (classOf(T) != .string and classOf(T) != .html)
+        return "`" ++ path ++ "` goes to a prop that is one of " ++ values ++ " but is " ++ @typeName(T);
+    const E = switch (@typeInfo(T)) {
+        .optional => |o| o.child,
+        else => T,
+    };
+    if (@typeInfo(E) != .@"enum") return null;
+    for (@typeInfo(E).@"enum".field_names) |tag| {
+        if (!isOneOf(values, tag))
+            return "`" ++ path ++ "` goes to a prop that is one of " ++ values ++ ", and " ++ @typeName(E) ++ " also has `" ++ tag ++ "`";
+    }
+    return null;
+}
+
+fn isOneOf(comptime values: []const u8, comptime text: []const u8) bool {
+    var it = std.mem.splitScalar(u8, values, '|');
+    while (it.next()) |value| if (std.mem.eql(u8, value, text)) return true;
+    return false;
 }
 
 const Book = struct { title: []const u8, year: u32, finished: bool, note: ?[]const u8 = null };
@@ -256,6 +287,16 @@ test "check: a manifest that fits the data compiles" {
     });
 }
 
+test "check: a prop that takes one of some values" {
+    const Good = enum { ready, done };
+    const Data = struct { state: Good, maybe: ?Good, text: []const u8, count: u32, other: enum { ready, lost } };
+    inline for (.{ "state", "maybe", "text" }) |path| {
+        try std.testing.expect(comptime problem(Data, "v", .{.{ path, 1, .prop_one_of, false, "", "ready|done" }}) == null);
+    }
+    try expectProblem(Data, .{.{ "other", 1, .prop_one_of, false, "", "ready|done" }}, "also has `lost`");
+    try expectProblem(Data, .{.{ "count", 1, .prop_one_of, false, "", "ready|done" }}, "is one of ready|done but is u32");
+}
+
 fn expectProblem(comptime Data: type, comptime uses: anytype, comptime contains: []const u8) !void {
     const msg = comptime problem(Data, "books/index", uses) orelse return error.NoProblem;
     if (std.mem.indexOf(u8, msg, contains) == null) {
@@ -265,7 +306,7 @@ fn expectProblem(comptime Data: type, comptime uses: anytype, comptime contains:
 }
 
 test "check: each kind of mismatch, with the view, the line and the fix" {
-    const Data = struct { title: []const u8, books: []const Book, kind: enum { a, b }, ids: []const u32, one: Book };
+    const Data = struct { title: []const u8, books: []const Book, kind: fn () void, ids: []const u32, one: Book };
     try expectProblem(Data, .{.{ "titel", 3, .text, false, "" }}, "view \"books/index\", line 3: `titel`: the data has no field `titel` (it has: title, books, kind, ids, one)");
     try expectProblem(Data, .{.{ "books[].titel", 4, .text, false, "" }}, "`books[]` has no field `titel` (it has: title, year, finished, note)");
     try expectProblem(Data, .{.{ "shelf", 0, .text, false, "Card" }}, "view \"books/index\" (in <Card>): `shelf`");

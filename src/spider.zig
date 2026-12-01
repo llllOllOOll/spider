@@ -308,6 +308,8 @@ test {
     _ = @import("render/props_decl.zig");
     _ = @import("render/manifest.zig");
     _ = @import("render/check_view.zig");
+    _ = @import("render/component_tag.zig");
+    _ = @import("render/html_attributes.zig");
     _ = @import("render/template_name.zig");
     _ = @import("render/views.zig");
     _ = @import("render/embedded_test.zig");
