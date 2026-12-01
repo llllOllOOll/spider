@@ -1,63 +1,66 @@
-const std = @import("std");
 const spider = @import("spider");
 const model = @import("model.zig");
 const repository = @import("repository.zig");
 
-// Handlers take *spider.Ctx plus typed extractors: spider.Path(T, "name")
-// parses a path param (a bad value answers 400 before the handler runs),
-// spider.Form(T) parses the form body.
+const Ctx = spider.Ctx;
+const Response = spider.Response;
+const Id = spider.Path(i64, "id");
+const Form = spider.Form(model.Input);
 
-pub fn index(c: *spider.Ctx) !spider.Response {
-    const items = try repository.findAll(c.arena);
-    const context = .{ .{{plural}} = items, .page_title = "{{plural}}" };
-    if (c.isHtmx()) return c.view("{{feature}}/index", context, .{});
-    return c.view("{{feature}}/page", context, .{});
+pub fn index(c: *Ctx) !Response {
+    const {{plural}} = try repository.findAll(c.arena);
+
+    if (c.isHtmx()) return c.view("{{plural}}/index", .{ .{{plural}} = {{plural}} }, .{});
+    return c.view("{{plural}}/page", .{ .title = "{{Title}}", .{{plural}} = {{plural}} }, .{});
 }
 
-pub fn newForm(c: *spider.Ctx) !spider.Response {
-    if (c.isHtmx()) return c.view("{{Feature}}Form", .{}, .{});
-    return c.redirect("/{{plural}}");
+pub fn new(c: *Ctx) !Response {
+    if (!c.isHtmx()) return c.redirect("/{{plural}}");
+    return c.view("{{Type}}Dialog", model.Draft{}, .{});
 }
 
-pub fn edit(c: *spider.Ctx, id_param: spider.Path(i64, "id")) !spider.Response {
-    const id = id_param.value;
-    const item = try repository.findById(c.arena, id);
-    const name = if (item) |i| i.name else "";
-    return c.view("{{Feature}}EditForm", .{ .id = id, .name = name }, .{});
+pub fn create(c: *Ctx, form: Form) !Response {
+    const input = form.value.trimmed();
+
+    const errors = model.validate(input);
+    if (errors.any()) return invalid(c, .{ .name = input.name, .errors = errors });
+
+    const {{singular}} = try repository.create(c.arena, input);
+    return saved(c, {{singular}});
 }
 
-pub fn create(c: *spider.Ctx) !spider.Response {
-    const input = try c.parseForm(model.CreateInput);
-    const created = try repository.create(c.arena, input);
-    if (c.isHtmx()) {
-        const item = created orelse return c.redirect("/{{plural}}");
-        const headers = try c.arena.alloc([2][]const u8, 1);
-        headers[0] = .{ "HX-Trigger", "item-saved" };
-        return c.view("{{Feature}}Card", .{ .id = item.id, .name = item.name }, .{ .headers = headers });
-    }
-    return c.redirect("/{{plural}}");
+pub fn edit(c: *Ctx, id: Id) !Response {
+    const {{singular}} = try repository.find(c.arena, id.value) orelse return error.NotFound;
+
+    return c.view("{{Type}}Dialog", model.Draft{ .id = {{singular}}.id, .name = {{singular}}.name }, .{});
 }
 
-pub fn update(c: *spider.Ctx, id_param: spider.Path(i64, "id")) !spider.Response {
-    const id = id_param.value;
-    const input = try c.parseForm(model.UpdateInput);
-    const updated = try repository.update(c.arena, id, input);
-    const name = if (updated) |u| u.name else input.name orelse "";
-    if (c.isHtmx()) {
-        const headers = try c.arena.alloc([2][]const u8, 1);
-        headers[0] = .{ "HX-Trigger", "item-saved" };
-        return c.view("{{Feature}}Card", .{ .id = id, .name = name }, .{ .headers = headers });
-    }
-    return c.redirect("/{{plural}}");
+pub fn update(c: *Ctx, id: Id, form: Form) !Response {
+    const input = form.value.trimmed();
+
+    const errors = model.validate(input);
+    if (errors.any()) return invalid(c, .{ .id = id.value, .name = input.name, .errors = errors });
+
+    const {{singular}} = try repository.update(c.arena, id.value, input) orelse return error.NotFound;
+    return saved(c, {{singular}});
 }
 
-pub fn delete(c: *spider.Ctx, id_param: spider.Path(i64, "id")) !spider.Response {
-    const id = id_param.value;
-    try repository.delete(c.arena, id);
-    if (c.isHtmx()) {
-        const headers = try c.arena.alloc([2][]const u8, 1);
-        headers[0] = .{ "HX-Trigger", "item-deleted" };
-        return c.html("", .{ .headers = headers });
-    }
-    return c.redirect("/{{plural}}");
+pub fn delete(c: *Ctx, id: Id) !Response {
+    try repository.delete(c.arena, id.value);
+
+    if (!c.isHtmx()) return c.redirect("/{{plural}}");
+    return c.html("", .{ .headers = try c.htmx(.{ .trigger = "item-deleted" }) });
+}
+
+fn saved(c: *Ctx, {{singular}}: model.{{Type}}) !Response {
+    if (!c.isHtmx()) return c.redirect("/{{plural}}");
+    return c.view("{{Type}}Card", {{singular}}, .{ .headers = try c.htmx(.{ .trigger = "item-saved" }) });
+}
+
+/// The form again, with its errors, in the place of the one that was sent.
+fn invalid(c: *Ctx, draft: model.Draft) !Response {
+    return c.view("{{Type}}Form", draft, .{
+        .status = .unprocessable_entity,
+        .headers = try c.htmx(.{ .retarget = "closest form", .reswap = .outerHTML }),
+    });
 }

@@ -83,7 +83,7 @@ pub fn main(init: std.process.Init) !void {
                 error.MinimalTakesNoOptions => usageError("--minimal takes no other option ('{s}')", .{bad}),
             };
             if (o.minimal) return new.runMinimal(io, allocator, o.app_name);
-            if (o.daisyui_alias) std.debug.print("note: --daisyui is the default now (same as --ui=daisyui); the app shell with navbar and sidebar is src/shared/templates/app.html (`extends \"app\"`).\n", .{});
+            if (o.daisyui_alias) std.debug.print("note: --daisyui is the default now (same as --ui=daisyui).\n", .{});
             try new.run(io, allocator, o.app_name, ui_mod.find(o.ui).?, o.skip_downloads, o.api, o.no_db, o.pg, o.pwa, o.htmx);
         },
         .generate => {
@@ -178,6 +178,8 @@ pub fn main(init: std.process.Init) !void {
 test {
     _ = cli_args;
     _ = @import("feature.zig");
+    _ = @import("feature_access.zig");
+    _ = @import("names.zig");
     _ = project_version;
     _ = clean_cmd;
     _ = @import("build_cache.zig");

@@ -1,8 +1,10 @@
 src/features/<f>/views/   templates for c.view("<f>/<file>", data, .{}); PascalCase
                           files (PostsList.html) are components: <PostsList ... />
-src/shared/templates/     layout.html (`extends "layout"`, minimal), app.html
-                          (`extends "app"`: navbar, sidebar, mobile nav) + shared
-                          components (Toast, NavBar, SideBar, MobileNav)
+src/shared/layouts/       app.html (`extends "app"`: the pages of the app) and
+                          layout.html (`extends "layout"`: bare, for a sign-in)
+src/shared/components/    Head, NavBar (the menu), Toast, and what `spider ui add`
+                          copies (Button, Field, Modal, ...)
+src/theme.css             every color, light and dark; `spider check` reads the contrast
 src/ui.css                the UI kit: every ui-* class (spider ui)
 src/styles.css            Tailwind entry: imports ui.css, loads the icon sets
 public/                   static files, served as-is

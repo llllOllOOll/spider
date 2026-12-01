@@ -6,8 +6,13 @@ const build_zig_tmpl = @embedFile("templates/build.zig.template");
 const build_zon_tmpl = @embedFile("templates/build.zig.zon.template");
 const spider_config_tmpl = @embedFile("templates/spider.config.zig.template");
 const main_zig_tmpl = @embedFile("templates/main.zig.template");
-const layout_html_tmpl = @embedFile("templates/layout.html.template");
+const layout_html_tmpl = @embedFile("templates/app/layout.html.template");
+const app_layout_html_tmpl = @embedFile("templates/app/app.html.template");
+const head_tmpl = @embedFile("templates/app/Head.html.template");
+const nav_bar_tmpl = @embedFile("templates/app/NavBar.html.template");
+const toast_tmpl = @embedFile("templates/app/Toast.html.template");
 const home_index_tmpl = @embedFile("templates/home_index.html.template");
+const home_link_tmpl = @embedFile("templates/home_link.html.template");
 const home_controller_tmpl = @embedFile("templates/home_controller.zig.template");
 const dockerfile_tmpl = @embedFile("templates/Dockerfile.template");
 const docker_compose_tmpl = @embedFile("templates/docker-compose.yml.template");
@@ -24,16 +29,12 @@ const home_mod_tmpl = @embedFile("templates/home_mod.zig.template");
 const home_routes_tmpl = @embedFile("templates/home_routes.zig.template");
 const home_routes_test_tmpl = @embedFile("templates/home_routes_test.zig.template");
 const styles_css_tmpl = @embedFile("templates/styles.css.template");
-const nav_bar_tmpl = @embedFile("templates/nav-bar.html.template");
-const side_bar_tmpl = @embedFile("templates/side-bar.html.template");
-const mobile_nav_tmpl = @embedFile("templates/mobile-nav.html.template");
-const toast_tmpl = @embedFile("templates/toast.html.template");
 const stores_js_tmpl = @embedFile("templates/stores.js.template");
 const spider_logo_png = @embedFile("assets/spider_logo.png");
 const favicon_png = @embedFile("assets/favicon.png");
 const favicon_ico = @embedFile("assets/favicon.ico");
-const app_layout_html_tmpl = @embedFile("templates/app_layout.html.template");
 const ui_mod = @import("ui.zig");
+const ui_components = @import("ui_components.zig");
 const build_zig_pg_tmpl = @embedFile("templates/build.zig.pg.template");
 const build_zig_sqlite_tmpl = @embedFile("templates/build.zig.sqlite.template");
 const main_zig_pg_tmpl = @embedFile("templates/main.zig.pg.template");
@@ -589,6 +590,15 @@ test "new --minimal: a route, a page and a component, built with addTemplates" {
     }
 }
 
+/// What the layouts use of `spider ui list`.
+fn addComponents(io: std.Io, gpa: std.mem.Allocator, project_dir: std.Io.Dir, app_name: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var app = try ui_components.App.open(io, arena.allocator(), project_dir);
+    app.shown_under = try std.fmt.allocPrint(arena.allocator(), "{s}/", .{app_name});
+    try ui_components.addMissing(&app, &.{ "theme-select", "confirm-dialog" });
+}
+
 pub fn run(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8, ui_kit: ui_mod.Kit, skip_downloads: bool, api_only: bool, no_db: bool, use_pg: bool, with_pwa: bool, htmx_version: htmx.Version) !void {
     // check zig is available
     const zig_result = std.process.run(allocator, io, .{
@@ -689,14 +699,14 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8, ui_ki
         .{ "src/core/mod.zig", core_mod_tmpl },
         .{ "src/features/mod.zig", features_mod_tmpl },
         .{ "src/features/home/mod.zig", home_mod_tmpl },
-        .{ "src/shared/templates/layout.html", layout_html_tmpl },
-        .{ "src/shared/templates/app.html", app_layout_html_tmpl },
-        .{ "src/shared/templates/nav-bar.html", nav_bar_tmpl },
-        .{ "src/shared/templates/side-bar.html", side_bar_tmpl },
-        .{ "src/shared/templates/mobile-nav.html", mobile_nav_tmpl },
-        .{ "src/shared/templates/toast.html", toast_tmpl },
+        .{ "src/shared/layouts/layout.html", layout_html_tmpl },
+        .{ "src/shared/layouts/app.html", app_layout_html_tmpl },
+        .{ "src/shared/components/Head.html", head_tmpl },
+        .{ "src/shared/components/NavBar.html", nav_bar_tmpl },
+        .{ "src/shared/components/Toast.html", toast_tmpl },
         .{ "public/js/stores.js", stores_js_tmpl },
         .{ "src/features/home/views/index.html", home_index_tmpl },
+        .{ "src/features/home/views/HomeLink.html", home_link_tmpl },
         .{ "src/features/home/controller.zig", home_controller_tmpl },
         .{ "src/features/home/routes.zig", home_routes_tmpl },
         .{ "src/features/home/routes_test.zig", home_routes_test_tmpl },
@@ -749,7 +759,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8, ui_ki
                 return err;
             };
             defer allocator.free(rendered);
-            // The layouts load the htmx the project was asked for.
+            // The pages load the htmx the project was asked for.
             const content = htmx.layout(allocator, rendered, htmx_version) catch |err| {
                 fail_err = err;
                 return err;
@@ -799,6 +809,11 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8, ui_ki
             return err;
         };
         std.debug.print("  create  {s}/src/ui.css (UI kit: {s})\n", .{ app_name, ui_kit.name });
+
+        addComponents(io, allocator, project_dir, app_name) catch |err| {
+            fail_err = err;
+            return err;
+        };
 
         if (with_pwa) {
             const prefix = try std.fmt.allocPrint(allocator, "{s}/", .{app_name});
@@ -898,7 +913,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8, ui_ki
             const core_mod_content = try project_dir.readFileAlloc(io, "src/core/mod.zig", allocator, .limited(4096));
             defer allocator.free(core_mod_content);
             if (std.mem.indexOf(u8, core_mod_content, "pub const db") == null) {
-                const updated = try std.mem.concat(allocator, u8, &.{ core_mod_content, "pub const db = @import(\"db/mod.zig\");\n" });
+                const updated = try std.mem.concat(allocator, u8, &.{ "pub const db = @import(\"db/mod.zig\");\n\n", core_mod_content });
                 defer allocator.free(updated);
                 writeFile(io, project_dir, "src/core/mod.zig", updated) catch |err| {
                     fail_err = err;

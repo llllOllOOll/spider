@@ -1,0 +1,15 @@
+-- props: id, name!, errors!
+<form class="flex flex-col gap-4"
+      if (id != null) {
+      hx-post="/{{plural}}/{ id }/update" hx-target="#{{singular}}-{ id }" hx-swap="outerHTML"
+      } else {
+      hx-post="/{{plural}}/create" hx-target="#{{plural}}-list" hx-swap="afterbegin"
+      }>
+    <Field label="Name" error="{ errors.name }">
+        <input class="ui-input" name="name" value="{ name }" maxlength="120" required autofocus>
+    </Field>
+    <div class="flex justify-end gap-2">
+        <Button label="Cancel" variant="ghost" type="button" onclick="this.closest('dialog').close()" />
+        <Button label="Save" type="submit" />
+    </div>
+</form>

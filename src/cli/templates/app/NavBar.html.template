@@ -1,0 +1,10 @@
+-- props:
+<header class="flex h-14 items-center gap-4 border-b border-base-300 bg-base-200 px-4">
+    <a href="/" class="flex items-center gap-2 font-semibold">
+        <img src="/images/logo.png" alt="" class="size-8 rounded-md bg-neutral object-contain p-1">
+        {{app_name}}
+    </a>
+    <nav class="flex flex-1 gap-4 overflow-x-auto text-sm">
+    </nav>
+    <ThemeSelect />
+</header>

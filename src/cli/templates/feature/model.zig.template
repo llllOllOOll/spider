@@ -1,10 +1,56 @@
-pub const {{Feature}} = struct {
+const std = @import("std");
+
+pub const max_name = 120;
+
+pub const {{Type}} = struct {
     id: i64,
     name: []const u8,
 };
-pub const CreateInput = struct {
-    name: []const u8,
+
+pub const Input = struct {
+    name: []const u8 = "",
+
+    pub fn trimmed(self: Input) Input {
+        return .{ .name = std.mem.trim(u8, self.name, " \t\r\n") };
+    }
 };
-pub const UpdateInput = struct {
-    name: ?[]const u8 = null,
+
+/// One message per field. An empty message means the field is fine.
+pub const Errors = struct {
+    name: []const u8 = "",
+
+    pub fn any(self: Errors) bool {
+        return self.name.len > 0;
+    }
 };
+
+{{draft}}pub fn validate(input: Input) Errors {
+    var errors: Errors = .{};
+
+    if (input.name.len == 0) {
+        errors.name = "Give the {{label}} a name.";
+    } else if (input.name.len > max_name) {
+        errors.name = std.fmt.comptimePrint("Use at most {d} characters.", .{max_name});
+    }
+
+    return errors;
+}
+
+test "a name is valid" {
+    try std.testing.expect(!validate(.{ .name = "Lamp" }).any());
+}
+
+test "a name with only spaces is refused" {
+    const input: Input = .{ .name = "  \n" };
+
+    const errors = validate(input.trimmed());
+
+    try std.testing.expectEqualStrings("Give the {{label}} a name.", errors.name);
+}
+
+test "a name over the limit is refused" {
+    const long: [max_name + 1]u8 = @splat('a');
+
+    try std.testing.expect(!validate(.{ .name = long[0..max_name] }).any());
+    try std.testing.expect(validate(.{ .name = &long }).any());
+}

@@ -1,7 +1,6 @@
 
 ## Database
 
-None (created with `--no-db`). `spider g feature` generates database code
-(repository + migration) that doesn't compile here: the build has no
-`spider.pg` / `spider.sqlite`. Write features by hand (routes.zig +
+None (created with `--no-db`), so `spider g feature` refuses: a feature keeps
+its records in a table. Write features by hand (routes.zig +
 controller.zig + mod.zig, see "Routes and access"), or add a database first.

@@ -1,28 +1,24 @@
 extends "layout"
 
-<main class="min-h-screen flex items-center justify-center p-6">
-    <div class="ui-card w-full max-w-sm p-8 gap-6">
-        <h1 class="text-2xl font-semibold">Create an account</h1>
+<main class="flex min-h-screen items-center justify-center p-6">
+    <div class="ui-card w-full max-w-sm gap-6 p-8">
+        <h1 class="text-2xl font-bold">Create an account</h1>
 
         if (problem != "") {
-        <p class="ui-alert ui-alert-error" role="alert">{ problem }</p>
+            <p class="ui-alert ui-alert-error" role="alert">{ problem }</p>
         }
 
         <form class="flex flex-col gap-4" action="/auth/register" method="post">
-            <label class="ui-field">
-                <span class="ui-label">Name</span>
+            <Field label="Name">
                 <input class="ui-input" name="name" type="text" value="{ name }" autocomplete="name" maxlength="80" required autofocus>
-            </label>
-            <label class="ui-field">
-                <span class="ui-label">Email</span>
+            </Field>
+            <Field label="Email">
                 <input class="ui-input" name="email" type="email" value="{ email }" autocomplete="email" required>
-            </label>
-            <label class="ui-field">
-                <span class="ui-label">Password</span>
+            </Field>
+            <Field label="Password" hint="At least 8 characters.">
                 <input class="ui-input" name="password" type="password" autocomplete="new-password" minlength="8" required>
-                <span class="text-xs opacity-60">At least 8 characters.</span>
-            </label>
-            <button class="ui-btn ui-btn-primary" type="submit">Create account</button>
+            </Field>
+            <Button label="Create account" type="submit" />
         </form>
 
         <p class="text-sm">Already have one? <a class="underline" href="/auth/login">Sign in</a></p>

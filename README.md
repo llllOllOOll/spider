@@ -239,9 +239,9 @@ myapp/
 ├── bin/                    — tailwindcss, icon plugins (spider install)
 └── src/
     ├── main.zig            — server.use(spider.logger).mount(features).onError(...).listen(...)
-    ├── styles.css / ui.css — Tailwind entry; ui-* classes of the chosen UI kit
+    ├── styles.css          — Tailwind entry; theme.css: the colors; ui.css: the UI kit
     ├── core/               — db/migrations/*.sql
-    ├── shared/templates/   — layout.html, app.html, nav/side bars, toast
+    ├── shared/             — layouts/ (app.html, layout.html), components/ (Head, NavBar, Toast, ...)
     └── features/
         ├── mod.zig         — lists the features
         └── home/           — mod.zig, controller.zig, routes.zig, routes_test.zig, views/
@@ -1434,7 +1434,7 @@ spider new myapp --htmx=2             # htmx 2 instead of 4
 spider new myapp --minimal            # build.zig, src/main.zig, views/: nothing else
 
 # Generate code (alias: spider g)
-spider g feature posts                # CRUD feature + migration (JSON in an API project)
+spider g feature posts                # CRUD feature + migration (JSON in an API project); `post` is the same
 spider g auth [--provider=keycloak] [--api]
 
 spider migrate                        # apply the pending migrations (modules', then the app's)

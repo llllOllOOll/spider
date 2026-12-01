@@ -1,0 +1,51 @@
+const spider = @import("spider");
+const model = @import("model.zig");
+const repository = @import("repository.zig");
+
+const Ctx = spider.Ctx;
+const Response = spider.Response;
+const Id = spider.Path(i64, "id");
+
+pub fn index(c: *Ctx) !Response {
+    const {{plural}} = try repository.findAll(c.arena);
+
+    return c.json({{plural}}, .{});
+}
+
+pub fn show(c: *Ctx, id: Id) !Response {
+    const {{singular}} = try repository.find(c.arena, id.value) orelse return error.NotFound;
+
+    return c.json({{singular}}, .{});
+}
+
+pub fn create(c: *Ctx) !Response {
+    const body = try c.bodyJson(model.Input);
+    const input = body.trimmed();
+
+    const errors = model.validate(input);
+    if (errors.any()) return invalid(c, errors);
+
+    const {{singular}} = try repository.create(c.arena, input);
+    return c.json({{singular}}, .{ .status = .created });
+}
+
+pub fn update(c: *Ctx, id: Id) !Response {
+    const body = try c.bodyJson(model.Input);
+    const input = body.trimmed();
+
+    const errors = model.validate(input);
+    if (errors.any()) return invalid(c, errors);
+
+    const {{singular}} = try repository.update(c.arena, id.value, input) orelse return error.NotFound;
+    return c.json({{singular}}, .{});
+}
+
+pub fn delete(c: *Ctx, id: Id) !Response {
+    try repository.delete(c.arena, id.value);
+
+    return c.json(.{}, .{ .status = .no_content });
+}
+
+fn invalid(c: *Ctx, errors: model.Errors) !Response {
+    return c.json(.{ .errors = errors }, .{ .status = .unprocessable_entity });
+}

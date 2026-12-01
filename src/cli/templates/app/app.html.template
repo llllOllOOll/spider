@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<html lang="en">
+<Head title="{ title ?? "{{app_name}}" }" />
+<body class="min-h-screen bg-base-100 text-base-content">
+    <NavBar />
+    <main class="mx-auto max-w-4xl p-4 lg:p-8">
+        { slot }
+    </main>
+    <Toast />
+</body>
+</html>

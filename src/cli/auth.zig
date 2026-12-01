@@ -69,7 +69,6 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, provider: []const u8, api: 
 
     std.debug.print("Generating auth feature with provider '{s}'...\n", .{provider});
 
-    // Detect db module — follows same pattern as feature.zig
     const db_module = detectDbModule(io, allocator, root_dir) catch |err| blk: {
         std.debug.print("warning: could not detect database module, defaulting to sqlite: {}\n", .{err});
         break :blk try allocator.dupe(u8, "sqlite");
@@ -154,7 +153,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, provider: []const u8, api: 
     try auth_updater.updateMainZig(io, allocator, root_dir, provider, provider_config, api);
     std.debug.print("  update  src/main.zig\n", .{});
     // The features generated before: their routes now need declared access.
-    try @import("feature.zig").closeFeatures(io, allocator, root_dir, .roles);
+    try @import("feature_access.zig").closeFeatures(io, allocator, root_dir, .roles);
 
     // Keycloak settings: in .env.example (the committed reference) and in
     // .env, which `spider new` creates — otherwise the app reads empty

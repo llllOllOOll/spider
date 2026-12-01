@@ -1,0 +1,12 @@
+-- props:
+<!-- Shows $store.toast (stores.js). spider:toast is what spider.errorHandler
+     sends when an htmx request fails. -->
+<div class="ui-toast z-50"
+     x-data x-cloak x-show="$store.toast.show" x-transition role="status"
+     @item-saved.window="$store.toast.fire('Saved!')"
+     @item-deleted.window="$store.toast.fire('Deleted!')"
+     @spider:toast.window="$store.toast.fire($event.detail.message, $event.detail.type)">
+    <div class="ui-alert" :class="$store.toast.type === 'success' ? 'ui-alert-success' : 'ui-alert-error'">
+        <span x-text="$store.toast.message"></span>
+    </div>
+</div>

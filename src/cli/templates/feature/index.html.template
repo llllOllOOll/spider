@@ -1,1 +1,1 @@
-<{{Feature}}List page_title="{ page_title }" {{plural}}="{ {{plural}} }" />
+<{{Type}}List {{plural}}="{ {{plural}} }" />

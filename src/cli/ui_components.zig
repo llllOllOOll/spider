@@ -17,6 +17,8 @@ pub const App = struct {
     root: std.Io.Dir,
     lock: ui_lock.Lock,
     htmx_version: htmx.Version,
+    /// What the paths are shown under: the folder of a new app.
+    shown_under: []const u8 = "",
 
     pub fn open(io: std.Io, arena: std.mem.Allocator, root: std.Io.Dir) !App {
         const lock_text = root.readFileAlloc(io, ui_lock.path, arena, .limited(1024 * 1024)) catch "";
@@ -119,11 +121,30 @@ pub fn add(app: *App, args: []const []const u8) !u8 {
     return 0;
 }
 
+/// What generated views are made of: each component the app has none of. One
+/// the app has by that name, edited or its own, stays as it is.
+pub fn addMissing(app: *App, wanted: []const []const u8) !void {
+    var missing: std.ArrayList(Component) = .empty;
+    for (wanted) |name| try appendWithNeeds(app.arena, &missing, registry.find(name).?);
+    for (missing.items) |component| {
+        if (!try hasAny(app.*, component)) try addOne(app, component, false);
+    }
+    try app.write(ui_lock.path, try app.lock.render());
+    try ui_catalog.refresh(app.*);
+}
+
+fn hasAny(app: App, component: Component) !bool {
+    for (component.files) |file| {
+        if (app.read(file.path) != null or try clash(app, file) != null) return true;
+    }
+    return false;
+}
+
 fn addOne(app: *App, component: Component, overwrite: bool) !void {
     for (component.files) |file| try addFile(app, file, overwrite);
     if (component.stylesheet) |sheet| try importStylesheet(app.*, sheet);
     if (component.script) |script| try loadScript(app.*, script);
-    if (component.note.len > 0 and (try userOf(app.*, component, &.{})) == null) say("  next    {s}\n", .{component.note});
+    if (component.in_layout.len > 0) try putInLayout(app.*, component.in_layout);
 }
 
 fn addFile(app: *App, file: File, overwrite: bool) !void {
@@ -142,7 +163,7 @@ fn addFile(app: *App, file: File, overwrite: bool) !void {
     }
     try app.write(file.path, content);
     if (!file.once) try app.lock.set(file.path, content);
-    say("  {s}  {s}\n", .{ if (on_disk == null) "create" else "update", file.path });
+    say("  {s}  {s}{s}\n", .{ if (on_disk == null) "create" else "update", app.shown_under, file.path });
 }
 
 pub fn remove(app: *App, args: []const []const u8) !u8 {
@@ -172,7 +193,8 @@ pub fn remove(app: *App, args: []const []const u8) !u8 {
             app.lock.remove(file.path);
             say("  delete  {s}\n", .{file.path});
         }
-        if (component.script) |script| try unloadScript(app.*, script);
+        if (component.script) |script| try takeOut(app.*, script.tag);
+        if (component.in_layout.len > 0) try takeOut(app.*, component.in_layout);
     }
 
     try app.write(ui_lock.path, try app.lock.render());
@@ -236,7 +258,10 @@ fn userOf(app: App, component: Component, removed: []const Component) !?[]const 
         if (std.mem.eql(u8, template.path, ui_catalog.page_path)) continue;
         if (isOneOf(removed, template.path)) continue;
         for (component.files) |file| {
-            if (std.mem.endsWith(u8, file.path, ".html") and callsComponent(template.text, std.fs.path.stem(file.path))) return template.path;
+            if (!std.mem.endsWith(u8, file.path, ".html")) continue;
+            // What was put in the layout is taken out of it.
+            const text = if (component.in_layout.len == 0) template.text else try std.mem.replaceOwned(u8, app.arena, template.text, component.in_layout, "");
+            if (callsComponent(text, std.fs.path.stem(file.path))) return template.path;
         }
     }
     return null;
@@ -266,24 +291,42 @@ fn importStylesheet(app: App, sheet: []const u8) !void {
     const tailwind = "@import \"tailwindcss\";\n";
     const at = if (std.mem.indexOf(u8, styles, tailwind)) |i| i + tailwind.len else 0;
     try app.write(path, try std.mem.concat(app.arena, u8, &.{ styles[0..at], line, "\n", styles[at..] }));
-    say("  update  {s} (imports {s})\n", .{ path, sheet });
+    say("  update  {s}{s} (imports {s})\n", .{ app.shown_under, path, sheet });
 }
 
 fn loadScript(app: App, script: registry.Script) !void {
     for (try app.templates()) |template| {
         const updated = (try withScript(app.arena, template.text, script)) orelse continue;
         try app.write(template.path, updated);
-        say("  update  {s} (loads {s})\n", .{ template.path, script.path });
+        say("  update  {s}{s} (loads {s})\n", .{ app.shown_under, template.path, script.path });
     }
 }
 
-fn unloadScript(app: App, script: registry.Script) !void {
+/// The layout of an app's own pages, as `spider new` writes it.
+pub const app_layout = "src/shared/layouts/app.html";
+
+/// Puts `tag` at the end of the <body> of `app_layout`, or of every layout in an
+/// app without it.
+fn putInLayout(app: App, tag: []const u8) !void {
+    const has_app_layout = app.read(app_layout) != null;
     for (try app.templates()) |template| {
-        const at = std.mem.indexOf(u8, template.text, script.tag) orelse continue;
+        if (has_app_layout and !std.mem.eql(u8, template.path, app_layout)) continue;
+        const end = std.mem.indexOf(u8, template.text, "</body>") orelse continue;
+        if (std.mem.indexOf(u8, template.text, tag) != null) continue;
+        const at = lineStart(template.text, end);
+        try app.write(template.path, try std.mem.concat(app.arena, u8, &.{ template.text[0..at], template.text[at..end], "    ", tag, "\n", template.text[at..] }));
+        say("  update  {s}{s} ({s})\n", .{ app.shown_under, template.path, tag });
+    }
+}
+
+/// Takes the line of `tag` out of every template.
+fn takeOut(app: App, tag: []const u8) !void {
+    for (try app.templates()) |template| {
+        const at = std.mem.indexOf(u8, template.text, tag) orelse continue;
         const start = lineStart(template.text, at);
         const end = if (std.mem.indexOfScalarPos(u8, template.text, at, '\n')) |i| i + 1 else template.text.len;
         try app.write(template.path, try std.mem.concat(app.arena, u8, &.{ template.text[0..start], template.text[end..] }));
-        say("  update  {s} (no longer loads {s})\n", .{ template.path, script.path });
+        say("  update  {s} (without {s})\n", .{ template.path, tag });
     }
 }
 
@@ -425,6 +468,44 @@ test "remove: not what is used, nor what was edited" {
     try t.expectEqual(0, try remove(&app, &.{ "confirm-dialog", "button" }));
     try t.expect(std.mem.indexOf(u8, app.read("src/shared/layouts/layout.html").?, "confirm.js") == null);
     try expectState(app, "button", .{});
+}
+
+test "confirm-dialog: in the layout of the app's pages, or in every layout, and out of it when removed" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const bare = "<body>\n    { slot }\n</body>\n";
+    const with_dialog = "<body>\n    { slot }\n    <ConfirmDialog />\n</body>\n";
+
+    inline for (.{ app_layout, "src/shared/templates/app.html" }, .{ bare, with_dialog }) |path, other_layout| {
+        var tmp = t.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        var app = try App.open(t.io, arena.allocator(), tmp.dir);
+        const other = "src/shared/layouts/layout.html";
+        try app.write(path, bare);
+        try app.write(other, bare);
+
+        for (0..2) |_| try t.expectEqual(0, try add(&app, &.{"confirm-dialog"}));
+        try t.expectEqualStrings(with_dialog, app.read(path).?);
+        try t.expectEqualStrings(other_layout, app.read(other).?);
+
+        try t.expectEqual(0, try remove(&app, &.{"confirm-dialog"}));
+        try t.expectEqualStrings(bare, app.read(path).?);
+        try t.expectEqualStrings(bare, app.read(other).?);
+    }
+}
+
+test "addMissing: the app's own component of that name stays, wherever it is" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var tmp = t.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var app = try testApp(arena.allocator(), tmp.dir);
+    try app.write("src/shared/templates/Button.html", "<b></b>");
+
+    try addMissing(&app, &.{ "button", "badge" });
+
+    try t.expectEqual(null, app.read("src/shared/components/Button.html"));
+    try expectState(app, "badge", .{ .installed = true });
 }
 
 test "callsComponent: a call, not a longer name nor a closing tag" {

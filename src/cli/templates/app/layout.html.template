@@ -1,0 +1,7 @@
+<!DOCTYPE html>
+<html lang="en">
+<Head title="{ title ?? "{{app_name}}" }" />
+<body class="min-h-screen bg-base-100 text-base-content">
+    { slot }
+</body>
+</html>

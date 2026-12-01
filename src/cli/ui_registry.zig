@@ -29,8 +29,8 @@ pub const Component = struct {
     script: ?Script = null,
     /// A stylesheet src/styles.css imports.
     stylesheet: ?[]const u8 = null,
-    /// What is left to do by hand.
-    note: []const u8 = "",
+    /// What the layout has of it, once, at the end of its <body>.
+    in_layout: []const u8 = "",
     /// The call the catalog shows; "" when there is nothing to see.
     example: []const u8 = "",
 };
@@ -128,7 +128,7 @@ pub const components = [_]Component{
         },
         .needs = &.{"button"},
         .script = .{ .tag = "<script defer src=\"{ asset_url(\"/js/confirm.js\") }\"></script>", .path = "/js/confirm.js" },
-        .note = "put <ConfirmDialog /> once in the layout, before </body>",
+        .in_layout = "<ConfirmDialog />",
         .example = example("confirm-dialog"),
     },
 };

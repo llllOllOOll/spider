@@ -1,0 +1,9 @@
+-- props: href!, icon!, title!, text!
+<a href="{ href }" target="_blank" rel="noopener"
+   class="ui-card flex-row items-start gap-4 p-6 transition-colors hover:bg-base-300">
+    <span class="{ icon } size-6 shrink-0 text-primary" aria-hidden="true"></span>
+    <span class="flex flex-col gap-1">
+        <span class="font-medium">{ title }</span>
+        <span class="text-sm text-base-content/70">{ text }</span>
+    </span>
+</a>

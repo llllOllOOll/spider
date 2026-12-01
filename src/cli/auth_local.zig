@@ -8,6 +8,7 @@ const template_engine = @import("template_engine.zig");
 const fs_utils = @import("fs_utils.zig");
 const mod_updater = @import("mod_updater.zig");
 const migration_updater = @import("migration_updater.zig");
+const ui_components = @import("ui_components.zig");
 
 const mod_tmpl = @embedFile("templates/auth_local/mod.zig.template");
 const model_tmpl = @embedFile("templates/auth_local/model.zig.template");
@@ -28,7 +29,7 @@ const app_tests_api_tmpl = @embedFile("templates/auth_local/app_tests.zig.api.te
 const migrations_zig_sqlite_tmpl = @embedFile("templates/migrations.zig.sqlite.template");
 const migrations_zig_pg_tmpl = @embedFile("templates/migrations.zig.pg.template");
 
-const Db = enum { sqlite, pg };
+pub const Db = enum { sqlite, pg };
 
 pub fn run(io: std.Io, allocator: std.mem.Allocator, api: bool) !void {
     const root_dir = try fs_utils.findProjectRoot(io);
@@ -88,10 +89,16 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, api: bool) !void {
         try fs_utils.writeFile(io, auth_dir, f.path, f.content);
         std.debug.print("  create  src/features/auth/{s}\n", .{f.path});
     }
-    if (!api) for (views) |f| {
-        try fs_utils.writeFile(io, auth_dir, f.path, f.content);
-        std.debug.print("  create  src/features/auth/{s}\n", .{f.path});
-    };
+    if (!api) {
+        for (views) |f| {
+            try fs_utils.writeFile(io, auth_dir, f.path, f.content);
+            std.debug.print("  create  src/features/auth/{s}\n", .{f.path});
+        }
+        var arena: std.heap.ArenaAllocator = .init(allocator);
+        defer arena.deinit();
+        var app = try ui_components.App.open(io, arena.allocator(), root_dir);
+        try ui_components.addMissing(&app, &.{ "button", "field" });
+    }
 
     try mod_updater.updateFeaturesMod(io, allocator, features_dir, "auth");
     std.debug.print("  update  src/features/mod.zig\n", .{});
@@ -117,7 +124,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, api: bool) !void {
         try fs_utils.writeFile(io, root_dir, "src/main.zig", new_main);
         std.debug.print("  update  src/main.zig (session middleware)\n", .{});
         // The features generated before: their routes now need declared access.
-        try @import("feature.zig").closeFeatures(io, allocator, root_dir, .session);
+        try @import("feature_access.zig").closeFeatures(io, allocator, root_dir, .session);
     }
 
     // Tests, next to the ones the project already has. They sign up and

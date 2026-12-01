@@ -30,9 +30,10 @@ pub const file_four = "htmx4.min.js";
 /// when a template loads it.
 pub const file_four_sse = "htmx4-sse.min.js";
 
-/// A layout template of the CLI, for a project on `version`.
+/// A template of the CLI that loads htmx, for a project on `version`.
 pub fn layout(allocator: std.mem.Allocator, template: []const u8, version: Version) ![]u8 {
-    return std.mem.replaceOwned(u8, allocator, template, script_two, if (version == .four) script_four else script_two);
+    if (version == .four) return std.mem.replaceOwned(u8, allocator, template, script_two, script_four);
+    return (try withRefusedForms(allocator, template)) orelse allocator.dupe(u8, template);
 }
 
 // The one attribute of the generated views that the two versions spell
@@ -44,6 +45,21 @@ const after_request_four = "hx-on::after:request=\"if(event.detail.ctx.response.
 /// A view template of the CLI, for a project on `version`.
 pub fn view(allocator: std.mem.Allocator, template: []const u8, version: Version) ![]u8 {
     return std.mem.replaceOwned(u8, allocator, template, after_request_two, if (version == .four) after_request_four else after_request_two);
+}
+
+/// What makes htmx 2 show the answer of a refused form (422): the form again,
+/// with its errors. htmx 4 does without it.
+const refused_forms = "<meta name=\"htmx-config\" content='{{\"responseHandling\": [{\"code\": \"422\", \"swap\": true, \"error\": true}, " ++
+    "{\"code\": \"204\", \"swap\": false}, {\"code\": \"[23]..\", \"swap\": true}, {\"code\": \"[45]..\", \"swap\": false, \"error\": true}]}}'>";
+
+/// A template that loads htmx 2, with `refused_forms`; null when it loads no
+/// htmx 2, or configures it already.
+pub fn withRefusedForms(allocator: std.mem.Allocator, text: []const u8) !?[]u8 {
+    const script = std.mem.indexOf(u8, text, "/js/" ++ file_two) orelse return null;
+    if (std.mem.indexOf(u8, text, "htmx-config") != null) return null;
+    const line = if (std.mem.lastIndexOfScalar(u8, text[0..script], '\n')) |i| i + 1 else 0;
+    const indent = text[line .. line + (std.mem.indexOfNone(u8, text[line..], " \t") orelse 0)];
+    return try std.mem.concat(allocator, u8, &.{ text[0..line], indent, refused_forms, "\n", text[line..] });
 }
 
 /// The version the layouts of a project load: htmx 4 when one of them
@@ -96,9 +112,8 @@ pub fn ofProject(io: std.Io, allocator: std.mem.Allocator, project_dir: std.Io.D
     return ofLayouts(layouts);
 }
 
-const layout_tmpl = @embedFile("templates/layout.html.template");
-const app_layout_tmpl = @embedFile("templates/app_layout.html.template");
-const form_tmpl = @embedFile("templates/feature/_form.html.template");
+const head_tmpl = @embedFile("templates/app/Head.html.template");
+const modal_tmpl = @embedFile("templates/ui/Modal.html");
 
 test "Version.parse" {
     try std.testing.expectEqual(@as(?Version, .two), Version.parse("2"));
@@ -109,13 +124,14 @@ test "Version.parse" {
 
 test "the layouts load the htmx the project was made with, and say which one it is" {
     const a = std.testing.allocator;
-    for ([_][]const u8{ layout_tmpl, app_layout_tmpl }) |template| {
+    for ([_][]const u8{head_tmpl}) |template| {
         // The templates are written for htmx 2: this is what `layout` looks for.
         try std.testing.expect(std.mem.indexOf(u8, template, script_two) != null);
 
         const two = try layout(a, template, .two);
         defer a.free(two);
-        try std.testing.expectEqualStrings(template, two);
+        try std.testing.expect(std.mem.indexOf(u8, two, script_two) != null);
+        try std.testing.expect(std.mem.indexOf(u8, two, "htmx-config") != null);
         try std.testing.expectEqual(Version.two, ofLayouts(&.{two}));
 
         const four = try layout(a, template, .four);
@@ -133,18 +149,28 @@ test "the layouts load the htmx the project was made with, and say which one it 
     try std.testing.expectEqual(Version.two, ofLayouts(&.{"<script src=\"/js/htmx.min.js\"></script>"}));
 }
 
-test "the generated form removes itself after a good request, in the words of each version" {
+test "the modal closes after a good request, in the words of each version" {
     const a = std.testing.allocator;
-    try std.testing.expect(std.mem.indexOf(u8, form_tmpl, after_request_two) != null);
+    try std.testing.expect(std.mem.indexOf(u8, modal_tmpl, after_request_two) != null);
 
-    const four = try view(a, form_tmpl, .four);
+    const four = try view(a, modal_tmpl, .four);
     defer a.free(four);
-    try std.testing.expect(std.mem.indexOf(u8, four, "hx-on::after:request=\"if(event.detail.ctx.response.status < 400) this.closest('.ui-card').remove()\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, four, "hx-on::after:request=\"if(event.detail.ctx.response.status < 400) this.close()\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, four, "after-request") == null);
 
-    const two = try view(a, form_tmpl, .two);
+    const two = try view(a, modal_tmpl, .two);
     defer a.free(two);
-    try std.testing.expectEqualStrings(form_tmpl, two);
+    try std.testing.expectEqualStrings(modal_tmpl, two);
+}
+
+test "withRefusedForms: before the script of htmx 2, once" {
+    const a = std.testing.allocator;
+    const two = (try withRefusedForms(a, "<head>\n    " ++ script_two ++ "\n</head>")).?;
+    defer a.free(two);
+    try std.testing.expect(std.mem.startsWith(u8, two, "<head>\n    <meta name=\"htmx-config\""));
+    try std.testing.expect(std.mem.indexOf(u8, two, "'>\n    <script src=") != null);
+    try std.testing.expectEqual(null, try withRefusedForms(a, two));
+    try std.testing.expectEqual(null, try withRefusedForms(a, script_four));
 }
 
 test "ofProject: read from the layouts on disk" {

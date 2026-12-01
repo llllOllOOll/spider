@@ -1,0 +1,4 @@
+-- props: id, name!, errors!
+<Modal title="{{Label}}">
+    <{{Type}}Form id="{ id }" name="{ name }" errors="{ errors }" />
+</Modal>

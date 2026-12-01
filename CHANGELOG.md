@@ -303,6 +303,23 @@ used.
 
 ### Changed
 
+- **`spider g feature` writes the code the guide describes**: one form for
+  creating and editing in a `<dialog>`, validation in the model (422 with a
+  message per field, in pages and in JSON), a missing record is a 404, the
+  questions asked by `ConfirmDialog`. Its screens use the components of `spider
+  ui`, which it adds when the app does not have them, and the menu of
+  `NavBar.html` gets a link. The name is given as one or as many (`product`,
+  `products`, `OrderItem`): the folder, the table and the path are the plural,
+  the type the singular. A JSON feature answers `PUT /:id` instead of `PATCH`.
+- **`spider new` starts clean**: `src/shared/layouts` and `src/shared/components`,
+  the theme (light and dark, `src/theme.css`), one `NavBar`, a home page of 24
+  lines. Gone: the sidebar, the mobile bar, the made-up user and the links to
+  pages that did not exist. An app made before keeps what it has.
+- **`spider ui add confirm-dialog` puts `<ConfirmDialog />` in the layout**, and
+  `spider ui remove` takes it out.
+- A project on htmx 2 shows the answer of a refused form (422): `spider new` and
+  `spider g feature` write the `htmx-config` it needs in the `<head>`.
+
 - **One `mount` for everything an app is made of.** `server.mount(x)`
   takes the features (`mount(features)`), one feature
   (`mount(features.home)`), the modules (`mount(.{ notify, audit })`), a

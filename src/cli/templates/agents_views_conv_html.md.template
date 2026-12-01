@@ -34,4 +34,4 @@
   htmx responses — stale HTML is the classic PWA bug) and bump its VERSION
   when you change it. Never just delete sw.js: `spider remove pwa`.
 - Interactivity: htmx attributes for server round-trips, Alpine (`x-data`,
-  `@click`, `$store.toast.fire(msg)`, `$store.layout`) for local UI state.
+  `@click`, `$store.toast.fire(msg)`) for local UI state.

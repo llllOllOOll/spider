@@ -1,8 +1,5 @@
 pub const home = @import("home/mod.zig");
 
-// A file with `test "..."` blocks only runs if this module's test binary
-// imports it whole (refAllDecls here reaches one level: every <feature>/mod.zig
-// has its own). This test fails, naming the file, when one is left out.
 test {
     @import("std").testing.refAllDecls(@This());
 }

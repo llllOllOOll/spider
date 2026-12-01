@@ -30,9 +30,10 @@ const icons = [_]struct { []const u8, []const u8 }{
     .{ "public/pwa/apple-touch-icon.png", @embedFile("assets/pwa/apple-touch-icon.png") },
 };
 
-/// Layouts that get the <head> block (the ones `spider new` generates, in
-/// either of their folders).
+/// Templates that get the <head> block: where `spider new` writes the <head>,
+/// or wrote it (the layouts, in either of their folders).
 const layouts = [_][]const u8{
+    "src/shared/components/Head.html",
     "src/shared/templates/layout.html",
     "src/shared/templates/app.html",
     "src/shared/layouts/layout.html",
@@ -113,10 +114,8 @@ pub fn add(io: std.Io, allocator: std.mem.Allocator, root: std.Io.Dir, app_name:
     for (layouts) |path| {
         const text = root.readFileAlloc(io, path, allocator, .limited(1024 * 1024)) catch continue;
         defer allocator.free(text);
-        const updated = withHead(allocator, text) catch |err| {
-            say("warning: {s}: no <head> to add the PWA tags to ({s})\n", .{ path, @errorName(err) });
-            continue;
-        } orelse continue;
+        // A layout whose <head> is a component.
+        const updated = withHead(allocator, text) catch continue orelse continue;
         defer allocator.free(updated);
         try fs_utils.writeFile(io, root, path, updated);
         say("  update  {s}{s} (<head>: manifest, theme-color, pwa.js)\n", .{ prefix, path });

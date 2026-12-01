@@ -17,7 +17,7 @@
 | Develop (http://localhost:3000): rebuild, restart and reload the browser on save | `spider dev` (`--port N`) |
 | Run once | `zig build run` |
 | Tests | `zig build test` (see "Tests" below) |
-| New CRUD feature | `spider g feature <name>`{{feature_api_flag}} |
+| New CRUD feature (`post` or `posts`: the same) | `spider g feature <name>`{{feature_api_flag}} |
 {{migrate_command}}| Check the conventions below (file:line + fix) | `spider check` (`--strict`: warnings fail too) |
 | List routes and their access | `spider routes` (`--json` for tools) |
 | Fail on routes without access (app with auth) | `spider routes --check` |
@@ -90,13 +90,15 @@ auth. Fix the code, not the check — and don't delete that test.
 
   ```zig
   pub fn build() spider.Group {
-      var g = spider.Group.init("/posts");
-      _ = g
+      var posts = spider.Group.init("/posts");
+
+      _ = posts
           .defaults(.{ .roles = &.{"editor"} }) // every route below, unless it says otherwise
           .get("", controller.index, .{})
           .get("/:id", controller.show, .{ .public = true })
           .post("/:id/delete", controller.delete, .{ .roles = &.{"admin"} });
-      return g;
+
+      return posts;
   }
   ```
 

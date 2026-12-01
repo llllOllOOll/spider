@@ -94,7 +94,7 @@ pub fn registerMigration(io: std.Io, allocator: std.mem.Allocator, root_dir: std
     const core_mod_content = try root_dir.readFileAlloc(io, "src/core/mod.zig", allocator, .limited(4096));
     defer allocator.free(core_mod_content);
     if (std.mem.indexOf(u8, core_mod_content, "pub const db") == null) {
-        const updated = try std.mem.concat(allocator, u8, &.{ core_mod_content, "pub const db = @import(\"db/mod.zig\");\n" });
+        const updated = try std.mem.concat(allocator, u8, &.{ "pub const db = @import(\"db/mod.zig\");\n\n", core_mod_content });
         defer allocator.free(updated);
         try fs_utils.writeFile(io, root_dir, "src/core/mod.zig", updated);
         std.debug.print("  update  src/core/mod.zig\n", .{});

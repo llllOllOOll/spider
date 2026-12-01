@@ -1,97 +1,24 @@
-extends "layout"
+extends "app"
 
-<div class="min-h-screen flex flex-col items-center justify-center p-6">
-
-    <div class="flex flex-col items-center gap-3 mb-12">
-        <img src="/images/logo.png" alt="Spider Logo" class="w-14 h-14 object-contain" />
-        <p class="text-xs font-mono tracking-widest uppercase opacity-30">Spider</p>
+<div class="flex flex-col items-center gap-10 py-10">
+    <div class="flex flex-col items-center gap-3 text-center">
+        <img src="/images/logo.png" alt="" class="size-16 rounded-xl bg-neutral object-contain p-2">
+        <h1 class="text-2xl font-bold">{{app_name}}</h1>
+        <p class="text-base-content/70">
+            Edit <code>src/features/home/views/index.html</code>, or run <code>spider g feature product</code>.
+        </p>
     </div>
 
-    <div class="w-full max-w-2xl rounded-xl overflow-hidden border border-base-content/10">
-
-        <div class="grid grid-cols-2 border-b border-base-content/10">
-
-            <a href="https://spiderme.org/docs" target="_blank"
-               class="group flex flex-col gap-5 p-8 bg-base-200 hover:bg-base-300 transition-colors border-r border-base-content/10">
-                <div class="w-10 h-10 rounded-lg flex items-center justify-center text-base-content/40 bg-base-content/5">
-                    <span class="hero-book-open size-5" aria-hidden="true"></span>
-                </div>
-                <div>
-                    <div class="flex items-center justify-between mb-2">
-                        <span class="text-sm font-medium">Documentation</span>
-                        <span class="hero-arrow-right size-4 text-base-content/20 group-hover:text-base-content/50 transition-colors" aria-hidden="true"></span>
-                    </div>
-                    <p class="text-xs text-base-content/40 leading-relaxed">
-                        Everything you need to build with Spider. Routing, templates, middleware, and HTMX patterns.
-                    </p>
-                </div>
-            </a>
-
-            <a href="https://spiderme.org/docs/quickstart" target="_blank"
-               class="group flex flex-col gap-5 p-8 bg-base-200 hover:bg-base-300 transition-colors">
-                <div class="w-10 h-10 rounded-lg flex items-center justify-center text-base-content/40 bg-base-content/5">
-                    <span class="hero-command-line size-5" aria-hidden="true"></span>
-                </div>
-                <div>
-                    <div class="flex items-center justify-between mb-2">
-                        <span class="text-sm font-medium">Quick start</span>
-                        <span class="hero-arrow-right size-4 text-base-content/20 group-hover:text-base-content/50 transition-colors" aria-hidden="true"></span>
-                    </div>
-                    <p class="text-xs text-base-content/40 leading-relaxed">
-                        Get a Spider project running in minutes. Install Zig, clone the starter,
-                        run <code class="text-warning font-mono text-xs">zig build run</code>.
-                    </p>
-                </div>
-            </a>
-
-        </div>
-
-        <div class="grid grid-cols-2">
-
-            <a href="https://github.com/llllOllOOll/spider" target="_blank"
-               class="group flex flex-col gap-5 p-8 bg-base-200 hover:bg-base-300 transition-colors border-r border-base-content/10">
-                <div class="w-10 h-10 rounded-lg flex items-center justify-center text-base-content/40 bg-base-content/5">
-                    <span class="hero-code-bracket size-5" aria-hidden="true"></span>
-                </div>
-                <div>
-                    <div class="flex items-center justify-between mb-2">
-                        <span class="text-sm font-medium">GitHub</span>
-                        <span class="hero-arrow-right size-4 text-base-content/20 group-hover:text-base-content/50 transition-colors" aria-hidden="true"></span>
-                    </div>
-                    <p class="text-xs text-base-content/40 leading-relaxed">
-                        Browse the source, open issues, and contribute. Spider is open source and built in the open.
-                    </p>
-                </div>
-            </a>
-
-            <a href="https://spiderme.org" target="_blank"
-               class="group flex flex-col gap-5 p-8 bg-base-200 hover:bg-base-300 transition-colors">
-                <div class="w-10 h-10 rounded-lg flex items-center justify-center text-base-content/40 bg-base-content/5">
-                    <span class="hero-globe-alt size-5" aria-hidden="true"></span>
-                </div>
-                <div>
-                    <div class="flex items-center justify-between mb-2">
-                        <span class="text-sm font-medium">Ecosystem</span>
-                        <span class="hero-arrow-right size-4 text-base-content/20 group-hover:text-base-content/50 transition-colors" aria-hidden="true"></span>
-                    </div>
-                    <p class="text-xs text-base-content/40 leading-relaxed">
-                        HTMX, Alpine.js, and Zig's standard library work seamlessly
-                        with Spider. No bundlers, no node_modules.
-                    </p>
-                </div>
-            </a>
-
-        </div>
-
+    <div class="grid w-full gap-4 sm:grid-cols-2">
+        <HomeLink href="https://spiderme.org/docs" icon="hero-book-open" title="Documentation"
+                  text="Routing, templates, databases and the rest, with examples." />
+        <HomeLink href="https://spiderme.org/docs/quickstart" icon="hero-command-line" title="Quick start"
+                  text="From an empty folder to a page that saves." />
+        <HomeLink href="https://github.com/llllOllOOll/spider" icon="hero-code-bracket" title="Source"
+                  text="The code, the issues and the changelog." />
+        <HomeLink href="https://discord.gg/Z9aMYY6g" icon="hero-chat-bubble-left-right" title="Discord"
+                  text="Ask, show, follow what is next." />
     </div>
 
-    <div class="flex items-center gap-4 mt-8 text-xs font-mono opacity-20">
-        <span>Spider v{{spider_version}} · Zig 0.17.0</span>
-        <a href="https://discord.gg/Z9aMYY6g" target="_blank"
-           class="inline-flex items-center gap-1 hover:opacity-60 transition-opacity">
-            <span class="hero-chat-bubble-left-right size-4" aria-hidden="true"></span>
-            Discord
-        </a>
-    </div>
-
+    <p class="text-xs text-base-content/70">Spider v{{spider_version}}</p>
 </div>
