@@ -48,6 +48,7 @@ const agents_md_tmpl = @embedFile("templates/AGENTS.md.template");
 const agents_views_html_tmpl = @embedFile("templates/agents_views_html.md.template");
 const agents_views_api_tmpl = @embedFile("templates/agents_views_api.md.template");
 const agents_views_conv_html_tmpl = @embedFile("templates/agents_views_conv_html.md.template");
+const agents_views_code_tmpl = @embedFile("templates/agents_views_code.md.template");
 const agents_views_conv_api_tmpl = @embedFile("templates/agents_views_conv_api.md.template");
 const agents_db_sqlite_tmpl = @embedFile("templates/agents_db_sqlite.md.template");
 const agents_db_pg_tmpl = @embedFile("templates/agents_db_pg.md.template");
@@ -237,6 +238,7 @@ fn renderAgentsMd(allocator: std.mem.Allocator, app_name: []const u8, api_only: 
         .{ "{{extra_commands}}", if (!no_db and use_pg) "| First-time setup | `docker compose up -d db` |\n" else "" },
         .{ "{{core_db_line}}", if (no_db) "" else if (use_pg) "\n  db/migrations/          SQL files, built into the binary (build.zig: spider.addMigrations)" else "\n  db/migrations.zig       migration list (+ SQL files in db/migrations/)" },
         .{ "{{views_layout}}", if (api_only) agents_views_api_tmpl else agents_views_html_tmpl },
+        .{ "{{views_code_rules}}", if (api_only) "" else agents_views_code_tmpl },
         .{ "{{views_conventions}}", if (api_only) agents_views_conv_api_tmpl else agents_views_conv_html_tmpl },
         .{ "{{db_section}}", if (no_db) agents_db_none_tmpl else if (use_pg) agents_db_pg_tmpl else agents_db_sqlite_tmpl },
         .{ "{{pg_port}}", port },
@@ -248,6 +250,19 @@ fn renderAgentsMd(allocator: std.mem.Allocator, app_name: []const u8, api_only: 
         out = next;
     }
     return out;
+}
+
+test "renderAgentsMd: how the code is written, and its templates only for an app that has them" {
+    const a = std.testing.allocator;
+    const has = std.mem.indexOf;
+    const views = try renderAgentsMd(a, "blog", false, false, false);
+    defer a.free(views);
+    const api = try renderAgentsMd(a, "blog", true, false, false);
+    defer a.free(api);
+
+    inline for (.{ views, api }) |text| try std.testing.expect(has(u8, text, "## How the code is written\n") != null);
+    try std.testing.expect(has(u8, views, "One element is a class") != null);
+    try std.testing.expect(has(u8, api, "One element is a class") == null);
 }
 
 test "renderAgentsMd: spider migrate only for a project with a database" {

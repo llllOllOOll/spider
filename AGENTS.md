@@ -76,6 +76,14 @@ other).
   file that says neither (`src/doc_check.zig`; the CLI and the tests are
   not checked). Every sentence of a `///` is something the code does:
   check signatures and error names, and take examples from the tests.
+- **Code is clean, and apps are guided to be.** `docs/guides/clean-code.md`
+  says how a Spider app is written. The same holds for new code here: one
+  subject per file, what matters first and then what it calls, functions that
+  fit on a screen, names that say what and comments that say why, nothing
+  unused, one copy of a rule. What the CLI generates is being brought
+  to the guide: a generator you touch moves towards it, never away. A change
+  of convention changes, together, the guide, `llms.txt` ("How an app is
+  written") and `src/cli/templates/AGENTS.md.template`.
 - Fix with a test that fails first. Unit tests live next to the code; tests that
   need a listening server go in `e2e_test.zig` / `e2e/*.zig`.
 - A new test file is **not discovered** unless imported from the `test {}` block

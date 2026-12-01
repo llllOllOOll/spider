@@ -345,6 +345,9 @@ used.
 
 ### Added
 
+- **A guide to clean code in a Spider app** (`docs/guides/clean-code.md`,
+  shipped with the package), with its rules in `llms.txt` and in the
+  `AGENTS.md` that `spider new` writes.
 - **`spider new <name> --minimal`**: `build.zig`, `src/main.zig` with one
   route and its handler, and `views/` with a page and a component that
   declares its props. No database, features, Tailwind or Docker;

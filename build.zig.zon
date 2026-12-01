@@ -62,6 +62,7 @@
         "README.md",
         "AGENTS.md",
         "llms.txt",
+        "docs/guides",
         "modules",
         // Apps' and modules' database tests use it (spider_dep.path("test_runner.zig")).
         "test_runner.zig",

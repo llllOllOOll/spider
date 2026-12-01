@@ -33,6 +33,17 @@ pub fn main(init: std.process.Init) !void {
 }
 ```
 
+## How an app is written (guide with the code: docs/guides/clean-code.md)
+
+Follow it when writing or changing an app; generated code that differs is brought to it when you touch it.
+
+- One subject per file; what matters first, then what it calls, in call order. Whole domain names (`Product` one, `products` many). Handler up to ~20 lines, function up to ~70, template up to ~60. Return early. Comments only say why. Nothing unused, commented out or "for later". Extract on the third repetition. No `utils`/`helpers`/`service` files.
+- `main.zig`: database, middlewares, `mount(features)`, `onError`, `listen`, top to bottom; never a list of routes.
+- `routes.zig`: routes and who may call them. `controller.zig`: a handler tells the steps, one per line; `const Id = spider.Path(i64, "id")` / `const Form = spider.Form(model.Input)` named at the top; shared answers (`saved`, `invalid`) private at the end; a missing record is `error.NotFound`; no access check, SQL or validation inside. `model.zig`: types and validation, no database, no HTTP. `repository.zig`: one function per query, no decisions. A process of several steps: a file named for it (`place_order.zig`). Screen-only values: `present.zig`. Shared: `src/core/`, `src/shared/`. A big feature is split by resource (`finance/revenues/routes.zig`, re-exported by the feature's `routes.zig`).
+- A refused form answers 422 with the same form, what was typed and one message per field. One form for creating and editing.
+- Templates: one element is a class (`ui-btn`), structure is a component; every component declares `-- props:`; shared components know nothing of the domain; attributes in the order what-it-is, data, htmx, Alpine; one-expression JavaScript in the HTML, more in `public/js`; theme color names only; native `<dialog>`/`<label>`/`<details>`; nothing fake (links, names, numbers).
+- Tests next to what they test, named by what is true; files that only put others together have none; a fix starts with a failing test.
+
 ## Build wiring (a consumer's build.zig)
 
 ```zig

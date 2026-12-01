@@ -1,0 +1,8 @@
+- One element is a class (`<button class="ui-btn" hx-post="...">`), structure
+  is a component (`<Field label="Name">`). A shared component knows nothing of
+  the domain: `ProductCard` is its feature's, `EmptyState` is shared.
+- Attributes in one order: what the element is, its data, htmx, Alpine.
+- One form for creating and editing. JavaScript of one expression stays in the
+  HTML; more goes to `public/js`.
+- Use what the browser has: `<dialog>`, `<label>` around its input, `<details>`.
+- Nothing fake: no link to a page that does not exist, no made-up name or number.

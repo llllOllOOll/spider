@@ -8,7 +8,8 @@
 - Components start with their props: `-- props: post!, compact: bool = false`
   (`!` required; `-- props:` alone for one that only takes a slot). The
   build then checks every call, and the component sees only its props.
-- Templates are compiled into the binary: rebuild (and restart) after editing.
+- A Debug build reads the templates from disk (an edit needs no rebuild); a
+  release build embeds them.
 - **Styling: ui-* classes + Tailwind utilities, nothing else.** Components come
   from `src/ui.css`: `ui-btn` (+ `ui-btn-primary`, `ui-btn-ghost`,
   `ui-btn-error`, `ui-btn-sm`, `ui-btn-square`), forms as

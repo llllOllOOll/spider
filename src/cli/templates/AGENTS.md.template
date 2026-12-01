@@ -5,6 +5,7 @@
 
 - Spider API reference, matching the exact version this app uses:
   `zig-pkg/spider-*/llms.txt` (appears after the first `zig build`).
+- How the code is written, with examples: `zig-pkg/spider-*/docs/guides/clean-code.md`.
 - Spider's own guide: `zig-pkg/spider-*/AGENTS.md`.
 - Spider's README is partly stale; when it disagrees with `llms.txt`, trust `llms.txt`.
 
@@ -49,10 +50,33 @@ src/core/                 app-wide code shared by features{{core_db_line}}
 build.zig(.zon)           Spider dependency (pinned commit)
 ```
 
+## How the code is written
+
+Follow these rules in everything you write; when you touch code that differs,
+bring it to them.
+
+- One subject per file: what matters first, then what it calls, in call order.
+- Whole domain names: `Product` is one, `products` are many. No `utils`,
+  `helpers` or `service` files.
+- A handler fits in 20 lines, a function in 70, a template in 60. Return early.
+- A comment says why; names say what. Nothing unused, commented out or "for
+  later" (but keep the commented `defaults()` of a generated `routes.zig`:
+  `spider g auth` uses it). Extract on the third repetition, not before.
+- `controller.zig` tells the steps of a request, one per line; validation is in
+  `model.zig`, SQL in `repository.zig`, access in `routes.zig`. A process of
+  several steps gets a file named for it (`place_order.zig`). Answers several
+  handlers give (`saved`, `invalid`) are private functions at the end.
+- A missing record is `error.NotFound`. A refused form answers 422 with what
+  was typed and one message per field.
+- `src/main.zig` only puts the app together, top to bottom.
+- Tests live next to what they test and are named by what is true
+  (`test "a name with only spaces is refused"`); a fix starts with a failing
+  test.
+{{views_code_rules}}
 ## Conventions are checked
 
 `zig build test` includes "the app follows Spider's conventions"
-(`spider.testing.expectConventions()` in `src/main.zig`), and `spider check`
+(`spider.testing.expectConventions()`), and `spider check`
 prints the same report plus warnings. Each problem comes with its file, line
 and fix: a route outside a feature's `routes.zig`, a UI kit class instead of
 `ui-*`, an icon from a set that isn't loaded, a feature missing from
