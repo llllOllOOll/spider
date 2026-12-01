@@ -5,6 +5,13 @@
 const std = @import("std");
 const zqlite = @import("zqlite");
 
+/// Gives the tests of an app an empty database, each time they run.
+pub const resetTestDatabase = @import("test_database.zig").resetTestDatabase;
+
+test {
+    _ = @import("test_database.zig");
+}
+
 // ── Global state ──────────────────────────────────────────
 var db_pool: ?*zqlite.Pool = null;
 var db_conn: ?zqlite.Conn = null;

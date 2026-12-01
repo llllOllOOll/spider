@@ -200,13 +200,12 @@ pub fn migrating() bool {
 }
 /// Whether this run only reports: `spider check --modules` (`SPIDER_CHECK`
 /// set) or `spider routes` (`SPIDER_ROUTES` set). listen() then prints the
-/// report or the route table and returns without serving. An app that
-/// migrates in main() skips it on such a run, which must not change the
-/// database:
+/// report or the route table and returns without serving, and `migrate` of a
+/// server applies nothing. Code in main() that changes a database by other
+/// means checks it:
 ///
 /// ```zig
-/// if (!spider.inspecting()) _ = try migrate(allocator);
-/// try serve(allocator, io);
+/// if (!spider.inspecting()) try seed(allocator);
 /// ```
 pub fn inspecting() bool {
     return env.get("SPIDER_CHECK") != null or env.get("SPIDER_ROUTES") != null;

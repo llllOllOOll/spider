@@ -15,8 +15,8 @@
 - Migrations: `src/core/db/migrations/<timestamp>_<name>.sql` with
   `-- migrate:up` / `-- migrate:down` sections (only the up part runs). Every
   file of the folder is built into the binary (`spider.addMigrations` in
-  build.zig); `main()` applies the pending ones before serving (`migrate()`
-  in src/main.zig), each in its own transaction with its row in
+  build.zig); `main()` applies the pending ones before serving
+  (`src/core/db/migrations.zig`), each in its own transaction with its row in
   `schema_migrations`, so restarting the app (or `spider migrate`) applies a
   new one. `spider g feature` creates one. **Never edit a migration that
   ran**: the app refuses to start (`error.MigrationChanged`); add a new one.

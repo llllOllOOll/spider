@@ -21,7 +21,11 @@ fn extractUpSection(sql_file: []const u8) []const u8 {
     return sql_file[content_start .. content_start + end];
 }
 
+/// Applies the migrations that have not run yet. `spider routes` and `spider
+/// check --modules` only report: they change nothing.
 pub fn migrate(alloc: std.mem.Allocator) !void {
+    if (spider.inspecting()) return;
+
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
     const a = arena.allocator();

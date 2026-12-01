@@ -226,7 +226,10 @@ try server.mount(modules).migrations(migrations).mount(features).listen(.{});
   `SPIDER_MIGRATE` set.
 - Applying stays a step of its own unless main() asks for it: a project
   made with `spider new --pg` migrates in `main()` before it serves
-  (`migrate()` in its `src/main.zig`); an app can as well keep it manual.
+  (`src/core/db/migrations.zig`); an app can as well keep it manual.
+- **A run that only reports changes nothing**: under `spider routes` and
+  `spider check --modules`, `migrate` applies nothing, and what is pending
+  is in the report.
 
 ## Errors
 

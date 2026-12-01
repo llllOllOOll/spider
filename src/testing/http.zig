@@ -1,14 +1,10 @@
 //! Requests against the app itself, in a test.
 //!
 //! ```zig
-//! fn run() !void {
-//!     var server = spider.app(.{});
-//!     defer server.deinit();
-//!     try server.mount(features).listen(.{});
-//! }
+//! const main = @import("main.zig").main;
 //!
 //! test "the feed lists the posts" {
-//!     const app = try spider.testing.start(run);
+//!     const app = try spider.testing.start(main);
 //!     var res = try app.get("/posts");
 //!     defer res.deinit();
 //!     try res.expectStatus(200);
@@ -20,6 +16,7 @@
 //! and makes its `listen()` take a free port on 127.0.0.1. It is the real
 //! server: middlewares, error handler, templates, cookies and all.
 const std = @import("std");
+const builtin = @import("builtin");
 const test_port = @import("port.zig");
 
 /// A server started by `start`, ready to receive requests.
@@ -226,23 +223,25 @@ pub const Response = struct {
     }
 };
 
-/// Starts the app once and gives back where to send requests. `run` is what
-/// main() does to serve: it builds the server and calls `listen()`, which
-/// here takes a free port on 127.0.0.1 whatever port the app asks for.
+/// Starts the app once and gives back where to send requests. `run` is the
+/// app's main(), or a function that calls it: it builds the server and calls
+/// `listen()`, which here takes a free port on 127.0.0.1 whatever port the
+/// app asks for. It takes nothing, or the `std.process.Init` a main() takes.
 /// Every test of the binary shares the one server; later calls with the
 /// same `run` return it. The server runs on a thread of its own until the
 /// test binary exits.
 ///
-/// Fails with the error `run` returned, or `error.ServerDidNotStart` when
-/// nothing accepts connections after about 10 seconds.
-pub fn start(comptime run: fn () anyerror!void) !App {
+/// Fails with the error `run` returned (`error.SkipZigTest` skips the test),
+/// or `error.ServerDidNotStart` when nothing accepts connections after about
+/// 10 seconds.
+pub fn start(comptime run: anytype) !App {
     const Once = struct {
         var mutex: std.atomic.Mutex = .unlocked;
         var app: ?App = null;
         var failure: ?anyerror = null;
 
         fn thread() void {
-            run() catch |err| {
+            call(run) catch |err| {
                 failure = err;
             };
         }
@@ -250,6 +249,7 @@ pub fn start(comptime run: fn () anyerror!void) !App {
     while (!Once.mutex.tryLock()) std.atomic.spinLoopHint();
     defer Once.mutex.unlock();
     if (Once.app) |app| return app;
+    if (Once.failure) |err| return err;
 
     var threaded: std.Io.Threaded = .init(std.heap.smp_allocator, .{});
     defer threaded.deinit();
@@ -275,6 +275,26 @@ pub fn start(comptime run: fn () anyerror!void) !App {
         }
     }
     return error.ServerDidNotStart;
+}
+
+/// Runs `run` as the process would: with an arena, an allocator and an Io
+/// that live as long as the test binary.
+fn call(comptime run: anytype) !void {
+    if (@typeInfo(@TypeOf(run)).@"fn".param_types.len == 0) return run();
+
+    const gpa = std.heap.smp_allocator;
+    const environ: std.process.Environ = if (builtin.is_test) std.testing.environ else .empty;
+    var threaded: std.Io.Threaded = .init(gpa, .{ .environ = environ });
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    var environ_map = try environ.createMap(gpa);
+    try run(.{
+        .minimal = .{ .environ = environ, .args = .{ .vector = &.{} } },
+        .arena = &arena,
+        .gpa = gpa,
+        .io = threaded.io(),
+        .environ_map = &environ_map,
+        .preopens = .empty,
+    });
 }
 
 /// Asks the system for a free port and gives it back right away.

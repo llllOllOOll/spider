@@ -1,0 +1,18 @@
+const std = @import("std");
+const spider = @import("spider");
+
+/// Every file of src/core/db/migrations/ (build.zig: spider.addMigrations).
+const all = @import("migrations").all;
+
+/// Applies the migrations that have not run yet, in order, each in its own
+/// transaction and under a lock: several copies of the app starting at once
+/// apply each one once. One edited after it ran stops the app
+/// (error.MigrationChanged): add a new one instead.
+pub fn migrate(allocator: std.mem.Allocator) !void {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+
+    var migrator = spider.app(.{});
+    defer migrator.deinit();
+    _ = try migrator.migrations(all).migrate(arena.allocator());
+}

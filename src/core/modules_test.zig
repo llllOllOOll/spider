@@ -280,6 +280,31 @@ test "migrations: the app's own are checked like a module's, and listen() refuse
     try std.testing.expectError(error.ModulesNotReady, s.listen(.{ .port = 1, .host = "127.0.0.1" }));
 }
 
+test "migrate: a run that only reports applies nothing, and the server that listens reports what is left" {
+    const c = struct {
+        extern fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+        extern fn unsetenv(name: [*:0]const u8) c_int;
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var migrator = Server(NoDeco).init();
+    defer migrator.deinit();
+    var server = Server(NoDeco).init();
+    defer server.deinit();
+
+    _ = c.setenv("SPIDER_CHECK", "1", 1);
+    defer _ = c.unsetenv("SPIDER_CHECK");
+    // What is left is the process's: none again for the tests that follow.
+    defer _ = migrator.migrations(&.{}).migrate(arena.allocator()) catch unreachable;
+
+    try std.testing.expectEqual(@as(usize, 0), try migrator.migrations(&app_migrations).migrate(arena.allocator()));
+    const report = server.check(arena.allocator(), threaded.io());
+    try std.testing.expect(report.app_migrations);
+    try std.testing.expectEqualStrings("app", report.problems.items[0].module);
+}
+
 test "no modules: nothing checked, listen() goes on as before" {
     var s = Server(NoDeco).init();
     defer s.deinit();

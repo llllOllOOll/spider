@@ -1,4 +1,5 @@
 const std = @import("std");
+const auth_local = @import("auth_local.zig");
 const template_engine = @import("template_engine.zig");
 const fs_utils = @import("fs_utils.zig");
 const mod_updater = @import("mod_updater.zig");
@@ -55,7 +56,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, provider: []const u8, api: 
         std.debug.print("error: --provider={s}: {s}\n", .{ provider, why });
         std.process.exit(2);
     }
-    if (std.mem.eql(u8, provider, "local")) return @import("auth_local.zig").run(io, allocator, api);
+    if (std.mem.eql(u8, provider, "local")) return auth_local.run(io, allocator, api);
 
     const root_dir = try fs_utils.findProjectRoot(io);
 
@@ -69,18 +70,17 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, provider: []const u8, api: 
 
     std.debug.print("Generating auth feature with provider '{s}'...\n", .{provider});
 
-    const db_module = detectDbModule(io, allocator, root_dir) catch |err| blk: {
-        std.debug.print("warning: could not detect database module, defaulting to sqlite: {}\n", .{err});
-        break :blk try allocator.dupe(u8, "sqlite");
-    };
-    defer allocator.free(db_module);
-
-    // Select templates based on db module
+    const db = auth_local.databaseOf(io, allocator, root_dir);
+    if (db == null and !api) {
+        std.debug.print("error: this project has no database, and the pages of a login keep their users in a table: create the project with one (`spider new <name>`, or `--pg`)\n", .{});
+        std.process.exit(1);
+    }
+    const pg = db == .pg;
 
     if (!api) {
-        const controller_tmpl = if (std.mem.eql(u8, db_module, "pg")) controller_pg_tmpl else controller_sqlite_tmpl;
-        const migration_sql_tmpl = if (std.mem.eql(u8, db_module, "pg")) migration_sql_pg_tmpl else migration_sql_sqlite_tmpl;
-        const migrations_zig_tmpl = if (std.mem.eql(u8, db_module, "pg")) migrations_zig_pg_tmpl else migrations_zig_sqlite_tmpl;
+        const controller_tmpl = if (pg) controller_pg_tmpl else controller_sqlite_tmpl;
+        const migration_sql_tmpl = if (pg) migration_sql_pg_tmpl else migration_sql_sqlite_tmpl;
+        const migrations_zig_tmpl = if (pg) migrations_zig_pg_tmpl else migrations_zig_sqlite_tmpl;
 
         // Create features/auth/ directory
         var features_dir = root_dir.openDir(io, "src/features", .{}) catch |err| {
@@ -204,16 +204,4 @@ test "withKeycloakVars: appends once, keeps an existing JWT_SECRET" {
     const fresh = (try withKeycloakVars(a, "")).?;
     defer a.free(fresh);
     try std.testing.expect(std.mem.endsWith(u8, fresh, "JWT_SECRET=change-me-in-production\n"));
-}
-
-fn detectDbModule(io: std.Io, allocator: std.mem.Allocator, root_dir: std.Io.Dir) ![]const u8 {
-    const main_content = root_dir.readFileAlloc(io, "src/main.zig", allocator, .limited(32 * 1024)) catch {
-        return allocator.dupe(u8, "sqlite");
-    };
-    defer allocator.free(main_content);
-
-    if (std.mem.indexOf(u8, main_content, "spider.pg") != null) {
-        return allocator.dupe(u8, "pg");
-    }
-    return allocator.dupe(u8, "sqlite");
 }

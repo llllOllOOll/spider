@@ -33,10 +33,10 @@ The `spider` CLI must be on PATH. First build fetches dependencies (network).
 ## Layout
 
 ```
-src/main.zig              entry point: main() (db init) and serve() (middleware,
-                          mount(features), onError, listen())
+src/main.zig              the whole app: database, middleware, mount(features),
+                          onError, listen()
 src/app_test.zig          tests that send requests to the running app
-                          (spider.testing.start(run); run() calls main.serve)
+                          (spider.testing.start runs main() itself)
 src/features/<name>/      one folder per feature:
   routes.zig              its routes (a spider.Group) and who may call them
   routes_test.zig         the access contract: method, path, access per route
@@ -102,7 +102,7 @@ auth. Fix the code, not the check — and don't delete that test.
   }
   ```
 
-  `server.mount(features)` in `src/main.zig` mounts, for every feature
+  `mount(features)` in `src/main.zig` mounts, for every feature
   in `src/features/mod.zig`, each `pub fn` of its `routes.zig` that takes no
   parameters and returns `spider.Group`. `spider g feature` writes all of this.
 - The third argument is the route's config, checked at compile time:
@@ -159,7 +159,7 @@ auth. Fix the code, not the check — and don't delete that test.
   what you meant, never the other way round. Routes you add by hand get a row.
 - `spider routes --lock` writes `routes.lock` (commit it); `spider routes --diff`
   exits 1 and lists what changed since. Use it in CI or before a review.
-- Strict mode: `server.requireRouteAccess()` in `src/main.zig` (or
+- Strict mode: `app.requireRouteAccess()` in `src/main.zig` (or
   `require_route_access = true` in `spider.config.zig`) makes the app refuse to
   start while any route declares no access, naming them. For SSE streams use
   `sseWith(path, handler, .{ ... })` (plain `sse()` declares nothing).
@@ -181,7 +181,7 @@ auth. Fix the code, not the check — and don't delete that test.
 {{views_conventions}}{{db_section}}
 ## Tests
 
-`zig build test` runs the tests of `src/main.zig`, `src/core/` and
+`zig build test` runs the tests of `src/app_test.zig`, `src/core/` and
 `src/features/` (three test binaries). Put `test "..."` blocks next to the
 code: in a feature's `controller.zig`, `model.zig`, `repository.zig` they run
 automatically (each feature's `mod.zig` has a `test { refAllDecls }` block).
@@ -194,8 +194,7 @@ Don't delete the "every file with tests is part of this test binary" tests.
 
 ## Gotchas
 
-- `src/main.zig` passes `.port = 3000` to `listen()`, which takes precedence over
-  `port` in `spider.config.zig`. Change both, or remove it from `listen()`.
+- The port comes from `spider.config.zig`; the `PORT` variable replaces it.
 - A feature missing from `src/features/mod.zig` is silently not mounted (and
   its tests don't run): `spider routes` shows it isn't there.
 - `spider routes` runs `src/main.zig` up to `listen()` (e.g. it connects to the

@@ -40,7 +40,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, api: bool) !void {
     };
     defer allocator.free(main_src);
 
-    const db = databaseOf(main_src) orelse {
+    const db = databaseOf(io, allocator, root_dir) orelse {
         std.debug.print(
             \\error: this project has no database, and a login needs one for its users.
             \\
@@ -164,31 +164,45 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, api: bool) !void {
         "Open /auth/register to create the first account."});
 }
 
-/// Whether the test server of src/app_test.zig connects to a database (a
-/// line of code, not of comment, that calls `.init(gpa, io`).
+/// Whether the test server of src/app_test.zig has a database: a line of
+/// code, not of comment, that calls `resetTestDatabase` or, in a project of
+/// before, `.init(gpa, io`.
 pub fn startsDatabase(app_test_src: []const u8) bool {
     var lines = std.mem.splitScalar(u8, app_test_src, '\n');
     while (lines.next()) |line| {
         const code = std.mem.trimStart(u8, line, " \t");
         if (std.mem.startsWith(u8, code, "//")) continue;
+        if (std.mem.indexOf(u8, code, ".resetTestDatabase(") != null) return true;
         if (std.mem.indexOf(u8, code, ".init(gpa, io") != null and std.mem.indexOf(u8, code, "Threaded") == null) return true;
     }
     return false;
 }
 
 test "startsDatabase: a db.init in code counts, one in a comment does not" {
+    try t.expect(startsDatabase("    try db.resetTestDatabase(init.gpa, init.io);\n"));
     try t.expect(startsDatabase("    var threaded: std.Io.Threaded = .init(gpa, .{});\n    try db.init(gpa, io, .{ .path = path });\n"));
     try t.expect(!startsDatabase("    var threaded: std.Io.Threaded = .init(gpa, .{});\n    //     try spider.pg.init(gpa, io, .{ .database = \"blog_test\" });\n"));
 }
 
-/// Which database the project uses, from its main.zig; null for none.
-pub fn databaseOf(main_src: []const u8) ?Db {
-    var lines = std.mem.splitScalar(u8, main_src, '\n');
+/// Which database the project uses: the one its main.zig names or, when that
+/// says nothing, the driver its build.zig turns on; null for none.
+pub fn databaseOf(io: std.Io, allocator: std.mem.Allocator, root: std.Io.Dir) ?Db {
+    for ([_][]const u8{ "src/main.zig", "build.zig" }) |path| {
+        const text = root.readFileAlloc(io, path, allocator, .limited(8 * 1024 * 1024)) catch continue;
+        defer allocator.free(text);
+        if (databaseIn(text)) |db| return db;
+    }
+    return null;
+}
+
+fn databaseIn(text: []const u8) ?Db {
+    var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
-        const code = std.mem.trimStart(u8, line, " \t");
-        if (std.mem.startsWith(u8, code, "//")) continue;
-        if (std.mem.indexOf(u8, code, "= spider.pg;") != null) return .pg;
-        if (std.mem.indexOf(u8, code, "= spider.sqlite;") != null) return .sqlite;
+        const code = if (std.mem.indexOf(u8, line, "//")) |comment| line[0..comment] else line;
+        for ([_][]const u8{ "= spider.pg;", "spider.pg.init(", ".pg = true" }) |sign|
+            if (std.mem.indexOf(u8, code, sign) != null) return .pg;
+        for ([_][]const u8{ "= spider.sqlite;", "spider.sqlite.init(", ".sqlite = true" }) |sign|
+            if (std.mem.indexOf(u8, code, sign) != null) return .sqlite;
     }
     return null;
 }
@@ -237,11 +251,14 @@ pub fn withSession(allocator: std.mem.Allocator, main_src: []const u8, api: bool
 
 const t = std.testing;
 
-test "databaseOf: the database main.zig uses, comments aside" {
-    try t.expectEqual(Db.sqlite, databaseOf("const db = spider.sqlite;\n").?);
-    try t.expectEqual(Db.pg, databaseOf("const db = spider.pg;\n").?);
-    try t.expect(databaseOf("// const db = spider.pg;\n") == null);
-    try t.expect(databaseOf("const std = @import(\"std\");\n") == null);
+test "databaseOf: what main.zig names or build.zig turns on, comments aside" {
+    try t.expectEqual(Db.sqlite, databaseIn("const db = spider.sqlite;\n").?);
+    try t.expectEqual(Db.pg, databaseIn("    try spider.pg.init(allocator, io, .{});\n").?);
+    try t.expect(databaseIn("// const db = spider.pg;\n") == null);
+    try t.expectEqual(Db.sqlite, databaseIn("        .sqlite = true,\n").?);
+    try t.expectEqual(Db.pg, databaseIn("        .pg = true,\n").?);
+    try t.expect(databaseIn("        // .pg = true,\n        .sqlite = false,\n") == null);
+    try t.expect(databaseIn("const std = @import(\"std\");\n") == null);
 }
 
 test "forDatabase: placeholders as each database writes them" {

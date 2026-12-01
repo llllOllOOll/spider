@@ -317,6 +317,20 @@ used.
   pages that did not exist. An app made before keeps what it has.
   The themes daisyUI ships stay out of its CSS (`themes: false`), and
   `spider ui use daisyui` does the same in an app that has `src/theme.css`.
+- **`src/main.zig` is one function in every new project**, with SQLite,
+  PostgreSQL or no database, pages or JSON; `src/app_test.zig` runs it. Tests
+  have a database of their own, empty each time: build.zig names it, and
+  `spider.sqlite.resetTestDatabase` / `spider.pg.resetTestDatabase` make it
+  (only one named for tests and, with PostgreSQL, on this machine). With
+  PostgreSQL the tests that need the app are skipped while no server answers.
+  Apps made before keep theirs; the generators work in both.
+- `spider.testing.start` takes the app's `main`, with its `std.process.Init`.
+- `migrate` of a server applies nothing under `spider routes` and `spider check
+  --modules`; `spider migrate` counts what main() applied.
+- `spider g feature` and `spider g auth` find the database in `build.zig` when
+  `src/main.zig` does not name it, and `--provider=keycloak` works whatever the
+  variable of the server is called. In a project without a database it refuses
+  instead of writing pages that do not compile.
 - **`spider ui add confirm-dialog` puts `<ConfirmDialog />` in the layout**, and
   `spider ui remove` takes it out.
 - A project on htmx 2 shows the answer of a refused form (422): `spider new` and

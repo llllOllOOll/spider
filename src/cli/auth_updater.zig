@@ -54,7 +54,19 @@ pub fn transform(
     var result = try allocator.dupe(u8, existing);
     errdefer allocator.free(result);
 
-    // The no-db template silences allocator/io and keeps the db lines commented.
+    // main() without a database has no use for its Init: the provider has.
+    const unused = "pub fn main(_: std.process.Init) !void {\n";
+    if (std.mem.indexOf(u8, result, unused)) |at| {
+        const r = try std.mem.concat(allocator, u8, &.{
+            result[0..at],
+            "pub fn main(init: std.process.Init) !void {\n    const allocator = init.arena.allocator();\n\n",
+            result[at + unused.len ..],
+        });
+        allocator.free(result);
+        result = r;
+    }
+
+    // Projects of before silence allocator/io and keep the db lines commented.
     inline for (.{ "_ = allocator;", "_ = io;" }) |marker| {
         const r = try removeLine(allocator, result, marker);
         allocator.free(result);
@@ -69,16 +81,24 @@ pub fn transform(
     // Provider, before the server.
     const Provider = try std.fmt.allocPrint(allocator, "{c}{s}", .{ std.ascii.toUpper(provider[0]), provider[1..] });
     defer allocator.free(Provider);
+    // What the Io is called there: a name of its own in projects of before.
+    const named_io = for ([_][]const u8{ "const io = ", "io: std.Io" }) |declares| {
+        if (std.mem.indexOf(u8, result, declares) != null) break true;
+    } else std.mem.indexOf(u8, result, "init: std.process.Init") == null;
+    const io = if (named_io) "io" else "init.io";
     const init_call = if (std.mem.startsWith(u8, provider_config, "    var "))
-        try std.fmt.allocPrint(allocator, "{s}    var {s}_auth = try spider.{s}.{s}.init(allocator, io, {s}_config);\n", .{ provider_config, provider, provider, Provider, provider })
+        try std.fmt.allocPrint(allocator, "{s}    var {s}_auth = try spider.{s}.{s}.init(allocator, {s}, {s}_config);\n", .{ provider_config, provider, provider, Provider, io, provider })
     else
-        try std.fmt.allocPrint(allocator, "    var {s}_auth = try spider.{s}.{s}.init(allocator, io, .{{\n{s}\n    }});\n", .{ provider, provider, Provider, provider_config });
+        try std.fmt.allocPrint(allocator, "    var {s}_auth = try spider.{s}.{s}.init(allocator, {s}, .{{\n{s}\n    }});\n", .{ provider, provider, Provider, io, provider_config });
     defer allocator.free(init_call);
     const hand_over = if (api) "" else try std.fmt.allocPrint(allocator, "    features.auth.provider = &{s}_auth;\n", .{provider});
     defer if (!api) allocator.free(hand_over);
     const provider_block = try std.fmt.allocPrint(allocator, "{s}    defer {s}_auth.deinit();\n{s}\n", .{ init_call, provider, hand_over });
     defer allocator.free(provider_block);
-    _ = try insertBeforeLine(allocator, &result, "var server = spider.app(", provider_block);
+    // Not any `spider.app(`: an app may have one that only migrates.
+    for ([_][]const u8{ "var server = spider.app(", "var app = spider.app(" }) |server| {
+        if (try insertBeforeLine(allocator, &result, server, provider_block)) break;
+    }
 
     // Middleware (+ the auth feature's routes in older apps).
     const use_line = try std.fmt.allocPrint(allocator, "        .use({s}_auth.middleware())\n", .{provider});
@@ -151,6 +171,59 @@ test "transform: an app that mounts every feature gets provider, hand-over and m
         \\        .mount(features)
         \\        .onError(spider.errorHandler(.{}))
     , out);
+}
+
+test "transform: the main() of spider new, with a database and without" {
+    const with_database =
+        \\pub fn main(init: std.process.Init) !void {
+        \\    const allocator = init.arena.allocator();
+        \\
+        \\    try db.init(allocator, init.io, .{});
+        \\    defer db.deinit();
+        \\
+        \\    var app = spider.app(.{});
+        \\    defer app.deinit();
+        \\
+        \\    try app
+        \\        .mount(features)
+        \\
+    ;
+    const without =
+        \\pub fn main(_: std.process.Init) !void {
+        \\    var app = spider.app(.{});
+        \\    defer app.deinit();
+        \\
+        \\    try app
+        \\        .mount(features)
+        \\
+    ;
+    for ([_][]const u8{ with_database, without }) |src| {
+        const out = try transform(t.allocator, src, "keycloak", kc_config, false);
+        defer t.allocator.free(out);
+        try t.expect(std.mem.startsWith(u8, out, "pub fn main(init: std.process.Init) !void {\n    const allocator = init.arena.allocator();\n\n"));
+        try t.expect(std.mem.indexOf(u8, out,
+            \\    var keycloak_auth = try spider.keycloak.Keycloak.init(allocator, init.io, keycloak_config);
+            \\    defer keycloak_auth.deinit();
+            \\    features.auth.provider = &keycloak_auth;
+            \\
+            \\    var app = spider.app(.{});
+        ) != null);
+        try t.expect(std.mem.indexOf(u8, out, "        .use(keycloak_auth.middleware())\n        .mount(features)") != null);
+    }
+}
+
+test "transform: the provider goes to the server that listens, not to one that only migrates" {
+    const src =
+        \\    var migrator = spider.app(.{});
+        \\    _ = try migrator.migrations(migrations).migrate(allocator);
+        \\    var server = spider.app(.{});
+        \\    server
+        \\        .mount(features)
+        \\
+    ;
+    const out = try transform(t.allocator, src, "keycloak", kc_config, true);
+    defer t.allocator.free(out);
+    try t.expect(std.mem.indexOf(u8, out, "    defer keycloak_auth.deinit();\n\n    var server = spider.app(.{});") != null);
 }
 
 test "transform: older main.zig gets middleware and mount(features.auth)" {

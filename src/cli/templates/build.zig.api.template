@@ -73,9 +73,19 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run the app");
     run_step.dependOn(&run_cmd.step);
 
-    const unit_tests = b.addTest(.{ .root_module = exe.root_module });
+    const test_mod = b.createModule(.{
+        .root_source_file = b.path("src/app_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "spider", .module = spider_mod },
+            .{ .name = "core", .module = core_mod },
+            .{ .name = "features", .module = features_mod },
+        },
+    });
+    const unit_tests = b.addTest(.{ .root_module = test_mod });
     const run_unit_tests = b.addRunArtifact(unit_tests);
-    const test_step = b.step("test", "Run unit tests");
+{{test_database}}    const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_unit_tests.step);
     // core and features are separate modules: addTest only runs the tests of
     // its own root module's files, so each one gets its own test binary.
@@ -85,7 +95,7 @@ pub fn build(b: *std.Build) void {
     // root (it fails if a file's tests were left out of the binary).
     const spider_build = @import("spider");
     const manifest_tool = spider_dep.artifact("spider-test-manifest");
-    exe.root_module.addImport("test_manifest", spider_build.testManifest(b, manifest_tool, "src", &.{ "core/", "features/", "shared/" }));
+    test_mod.addImport("test_manifest", spider_build.testManifest(b, manifest_tool, "src", &.{ "core/", "features/", "shared/" }));
     core_mod.addImport("test_manifest", spider_build.testManifest(b, manifest_tool, "src/core", &.{}));
     features_mod.addImport("test_manifest", spider_build.testManifest(b, manifest_tool, "src/features", &.{}));
 

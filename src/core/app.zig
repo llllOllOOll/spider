@@ -1063,6 +1063,17 @@ test "every takes a job with or without the Io" {
     try std.testing.expectEqual(@as(u64, 20), every(20, jobTestNew).every_ms);
 }
 
+/// What `migrate` did not apply on a run that only reports: the server that
+/// listens, another one when main() migrates first, has them in its report.
+var left_to_report: []const migration_mod.Migration = &.{};
+
+/// How many migrations this process applied, in main() and in listen().
+var applied_in_all: usize = 0;
+
+fn inspecting() bool {
+    return env.get("SPIDER_CHECK") != null or env.get("SPIDER_ROUTES") != null;
+}
+
 /// The server type. Apps get one from `spider.app(.{})` and do not name
 /// it. Every method that registers something returns the server, so the
 /// calls chain:
@@ -1692,9 +1703,10 @@ pub fn Server(comptime T: type) type {
             var report: module_mod.Report = .{ .arena = arena };
             if (self.module_mounts > 1) report.add("spider", "modules were mounted in {d} calls: mount every module in one call, so their order and dependencies are checked together", .{self.module_mounts});
             module_mod.runChecks(&report, io, self.module_entries.items, migrationStatus());
-            if (self.app_migrations.len > 0) {
+            const app_migrations = if (self.app_migrations.len > 0) self.app_migrations else left_to_report;
+            if (app_migrations.len > 0) {
                 report.app_migrations = true;
-                if (module_mod.appStepsOf(arena, self.app_migrations)) |steps|
+                if (module_mod.appStepsOf(arena, app_migrations)) |steps|
                     module_mod.checkMigrations(&report, "app", "", steps, migrationStatus())
                 else |_|
                     report.add("app", "out of memory while listing its migrations", .{});
@@ -1716,7 +1728,16 @@ pub fn Server(comptime T: type) type {
         /// from what ran, or the database's error (the failed migration is
         /// rolled back; the ones before it stay applied). What `spider
         /// migrate` runs (`SPIDER_MIGRATE=1`).
+        ///
+        /// A run that only reports (`spider routes`, `spider check
+        /// --modules`; see `spider.inspecting`) changes no database: it
+        /// applies nothing and returns 0, and the app's own migrations are in
+        /// the report of the server that listens.
         pub fn migrate(self: *Self, arena: std.mem.Allocator) !usize {
+            if (inspecting()) {
+                left_to_report = self.app_migrations;
+                return 0;
+            }
             const module_steps = try module_mod.stepsOf(arena, self.module_entries.items);
             const app_steps = try module_mod.appStepsOf(arena, self.app_migrations);
             const steps = try std.mem.concat(arena, migration_mod.Step, &.{ module_steps, app_steps });
@@ -1725,6 +1746,7 @@ pub fn Server(comptime T: type) type {
             if (comptime !build_options.pg) return error.NoDatabase;
             const m = @import("spider_pg").migrations;
             const applied = try m.apply(arena, steps);
+            applied_in_all += applied;
             // A database ahead of this binary (a rollback): said, not refused.
             for (self.module_entries.items) |e| {
                 if (e.manifest.migrations.len == 0) continue;
@@ -2184,10 +2206,10 @@ pub fn Server(comptime T: type) type {
             defer arena_state.deinit();
             var threaded: Io.Threaded = .init(std.heap.smp_allocator, .{});
             defer threaded.deinit();
-            const applied = try self.migrate(arena_state.allocator());
+            _ = try self.migrate(arena_state.allocator());
             var buf: [256]u8 = undefined;
             var out = std.Io.File.stdout().writer(threaded.io(), &buf);
-            try out.interface.print("spider: {d} migration(s) applied\n", .{applied});
+            try out.interface.print("spider: {d} migration(s) applied\n", .{applied_in_all});
             try out.interface.flush();
         }
 

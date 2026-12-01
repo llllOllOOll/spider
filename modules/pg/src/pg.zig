@@ -10,6 +10,9 @@ const env = @import("spider").env;
 // migrate/check (see migrations.zig).
 pub const migrations = @import("migrations.zig");
 
+/// Makes the database the tests of an app run on, empty each time.
+pub const resetTestDatabase = @import("test_database.zig").resetTestDatabase;
+
 /// What `array` returns: a list of values to pass as one query parameter.
 pub fn ArrayParameter(comptime T: type) type {
     return struct {
@@ -2628,6 +2631,7 @@ const Room2 = struct { name: []const u8, features: []const []const u8 };
 
 test {
     _ = migrations;
+    _ = @import("test_database.zig");
 }
 
 test "statement cache: a query run again on a connection reuses its statement" {

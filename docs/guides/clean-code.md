@@ -189,7 +189,8 @@ pub fn find(arena: Allocator, id: i64) !?Product {
 ## Tests
 
 - Next to what they test: a rule's in `model.zig`, the access table in
-  `routes_test.zig`, whole requests in `src/app_test.zig`.
+  `routes_test.zig`, whole requests in `src/app_test.zig`, which runs `main()`
+  itself (`spider.testing.start`) on a database of its own.
 - The name says what is true: `test "a name with only spaces is refused"`.
 - A file that only puts others together has none.
 - A fix starts with the test that fails.

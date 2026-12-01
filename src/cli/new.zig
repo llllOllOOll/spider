@@ -37,13 +37,9 @@ const ui_mod = @import("ui.zig");
 const ui_components = @import("ui_components.zig");
 const build_zig_pg_tmpl = @embedFile("templates/build.zig.pg.template");
 const build_zig_sqlite_tmpl = @embedFile("templates/build.zig.sqlite.template");
-const main_zig_pg_tmpl = @embedFile("templates/main.zig.pg.template");
-const main_zig_sqlite_tmpl = @embedFile("templates/main.zig.sqlite.template");
-const main_zig_api_tmpl = @embedFile("templates/main.zig.api.template");
-const main_zig_api_sqlite_tmpl = @embedFile("templates/main.zig.api.sqlite.template");
 const build_zig_api_tmpl = @embedFile("templates/build.zig.api.template");
-const main_zig_api_pg_tmpl = @embedFile("templates/main.zig.api.pg.template");
 const build_zig_api_pg_tmpl = @embedFile("templates/build.zig.api.pg.template");
+const migrations_embedded_tmpl = @embedFile("templates/migrations_embedded.zig.template");
 const migrations_zig_sqlite_tmpl = @embedFile("templates/migrations.zig.sqlite.template");
 const agents_md_tmpl = @embedFile("templates/AGENTS.md.template");
 const agents_views_html_tmpl = @embedFile("templates/agents_views_html.md.template");
@@ -203,6 +199,12 @@ fn toZonSafe(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
     return result;
 }
 
+/// What an API project with SQLite has in its build.zig, as the other
+/// templates have written in them.
+const sqlite_test_database =
+    "    // Never the development database: the tests delete this one (src/app_test.zig).\n" ++
+    "    run_unit_tests.setEnvironmentVariable(\"SQLITE_PATH\", \".zig-cache/test.sqlite\");\n";
+
 fn render(allocator: std.mem.Allocator, tmpl: []const u8, app_name: []const u8, zon_name: []const u8, fingerprint: []const u8, db_module: []const u8, sqlite_enabled: []const u8) ![]const u8 {
     const step1 = try std.mem.replaceOwned(u8, allocator, tmpl, "{{app_name}}", app_name);
     defer allocator.free(step1);
@@ -214,9 +216,12 @@ fn render(allocator: std.mem.Allocator, tmpl: []const u8, app_name: []const u8, 
     defer allocator.free(step4);
     const step5 = try std.mem.replaceOwned(u8, allocator, step4, "{{sqlite_enabled}}", sqlite_enabled);
     defer allocator.free(step5);
+    const test_database = if (std.mem.eql(u8, sqlite_enabled, "true")) sqlite_test_database else "";
+    const step6b = try std.mem.replaceOwned(u8, allocator, step5, "{{test_database}}", test_database);
+    defer allocator.free(step6b);
     var port_buf: [5]u8 = undefined;
     const port = std.fmt.bufPrint(&port_buf, "{d}", .{pgPort(app_name)}) catch unreachable;
-    const step6 = try std.mem.replaceOwned(u8, allocator, step5, "{{pg_port}}", port);
+    const step6 = try std.mem.replaceOwned(u8, allocator, step6b, "{{pg_port}}", port);
     defer allocator.free(step6);
     return std.mem.replaceOwned(u8, allocator, step6, "{{spider_version}}", @import("version.zig").version);
 }
@@ -281,100 +286,61 @@ test "renderAgentsMd: spider migrate only for a project with a database" {
     }
 }
 
-/// src/app_test.zig for the new project: `run` (what main() does to serve,
-/// with a scratch database when the project has SQLite) and a first test.
-pub fn renderAppTest(allocator: std.mem.Allocator, app_name: []const u8, api_only: bool, no_db: bool, use_pg: bool) ![]const u8 {
-    const sqlite = !no_db and !use_pg;
-    const pg = !no_db and use_pg;
-    const pg_note = try std.fmt.allocPrint(allocator,
+/// src/app_test.zig for the new project: a first test, and the function that
+/// runs main() on a database made for the tests when the project has one.
+pub fn renderAppTest(allocator: std.mem.Allocator, api_only: bool, no_db: bool, use_pg: bool) ![]u8 {
+    const first_test = try fill(allocator,
+        \\test "{{what}} answers" {
+        \\    const app = try spider.testing.start({{run}});
         \\
-        \\    // The database is not started here, so `zig build test` runs without
-        \\    // PostgreSQL. To test routes that query it, connect to a TEST database
-        \\    // (never the development one: the tests write to it) and migrate:
-        \\    //
-        \\    //     try spider.pg.init(gpa, io, .{{ .database = "{s}_test" }});
-        \\    //     _ = try main.migrate(gpa);
+        \\    var res = try app.get("{{path}}");
+        \\    defer res.deinit();
+        \\    try res.expectStatus(200);
+        \\}
         \\
-    , .{app_name});
-    defer allocator.free(pg_note);
-    const vars = [_][2][]const u8{
-        .{ "{{imports}}", if (sqlite) "const core = @import(\"core\");\nconst db = spider.sqlite;\n" else "" },
-        .{ "{{run_summary}}", if (sqlite)
-            ", on a database of its own: the tests never touch\n/// db.sqlite. The migrations run on it, so every table is there."
-        else if (pg)
-            ", without the database (see below)."
-        else
-            "." },
-        .{
-            "{{database}}",
-            if (sqlite)
-                \\
-                \\    const path = ".zig-cache/test.sqlite";
-                \\    std.Io.Dir.cwd().deleteFile(io, path) catch {};
-                \\    try db.init(gpa, io, .{ .path = path });
-                \\    try core.db.migrations.migrate(gpa);
-                \\
-            else if (pg) pg_note else "",
-        },
-        .{
-            "{{first_test}}",
-            if (api_only)
-                \\test "the health check answers" {
-                \\    const app = try spider.testing.start(run);
-                \\
-                \\    var res = try app.get("/up");
-                \\    defer res.deinit();
-                \\    try res.expectStatus(200);
-                \\}
-                \\
-            else
-                \\test "the home page answers" {
-                \\    const app = try spider.testing.start(run);
-                \\
-                \\    var res = try app.get("/");
-                \\    defer res.deinit();
-                \\    try res.expectStatus(200);
-                \\}
-                \\
-        },
-    };
-    var out = try allocator.dupe(u8, app_test_tmpl);
-    for (vars) |v| {
-        const next = try std.mem.replaceOwned(u8, allocator, out, v[0], v[1]);
-        allocator.free(out);
-        out = next;
-    }
-    return out;
+    , &.{
+        .{ "{{what}}", if (api_only) "the health check" else "the home page" },
+        .{ "{{path}}", if (api_only) "/up" else "/" },
+        .{ "{{run}}", if (no_db) "main" else "run" },
+    });
+    defer allocator.free(first_test);
+    const run_on_database = try fill(allocator,
+        \\
+        \\/// main() on an empty database, the one build.zig names for the tests{{note}}.
+        \\fn run(init: std.process.Init) !void {
+        \\    try spider.{{db}}.resetTestDatabase(init.gpa, init.io);
+        \\    try main(init);
+        \\}
+        \\
+    , &.{
+        .{ "{{note}}", if (use_pg) ". Without a\n/// server they are skipped" else "" },
+        .{ "{{db}}", if (use_pg) "pg" else "sqlite" },
+    });
+    defer allocator.free(run_on_database);
+    return fill(allocator, app_test_tmpl, &.{
+        .{ "{{std}}", if (no_db) "" else "const std = @import(\"std\");\n" },
+        .{ "{{first_test}}", first_test },
+        .{ "{{run}}", if (no_db) "" else run_on_database },
+    });
 }
 
-test "renderAppTest: a scratch database only for SQLite, a first test for every project" {
+test "renderAppTest: main() itself, on a test database when the project has one" {
     const a = std.testing.allocator;
     const has = std.mem.indexOf;
 
-    const sqlite = try renderAppTest(a, "blog", false, false, false);
-    defer a.free(sqlite);
-    try std.testing.expect(has(u8, sqlite, "try db.init(gpa, io, .{ .path = path });") != null);
-    try std.testing.expect(has(u8, sqlite, "try core.db.migrations.migrate(gpa);") != null);
-    try std.testing.expect(has(u8, sqlite, "app.get(\"/\")") != null);
-    try std.testing.expect(has(u8, sqlite, "{{") == null);
-
-    const none = try renderAppTest(a, "blog", false, true, false);
-    defer a.free(none);
-    try std.testing.expect(has(u8, none, "db.init") == null);
-    try std.testing.expect(has(u8, none, "@import(\"core\")") == null);
-    try std.testing.expect(has(u8, none, "{{") == null);
-
-    const pg = try renderAppTest(a, "blog", false, false, true);
-    defer a.free(pg);
-    try std.testing.expect(has(u8, pg, "//     try spider.pg.init(gpa, io, .{ .database = \"blog_test\" });") != null);
-    try std.testing.expect(has(u8, pg, "\n    try spider.pg.init") == null);
-    try std.testing.expect(has(u8, pg, "//     _ = try main.migrate(gpa);") != null);
-    try std.testing.expect(has(u8, pg, "core.db.migrations") == null);
-    try std.testing.expect(has(u8, pg, "{{") == null);
-
-    const api = try renderAppTest(a, "blog", true, true, false);
+    inline for (.{ .{ false, "spider.sqlite" }, .{ true, "spider.pg" } }) |kind| {
+        const text = try renderAppTest(a, false, false, kind[0]);
+        defer a.free(text);
+        try std.testing.expect(has(u8, text, "    try " ++ kind[1] ++ ".resetTestDatabase(init.gpa, init.io);\n    try main(init);\n") != null);
+        try std.testing.expect(has(u8, text, "start(run)") != null);
+        try std.testing.expect(has(u8, text, "app.get(\"/\")") != null);
+        try std.testing.expect(has(u8, text, "{{") == null);
+    }
+    const api = try renderAppTest(a, true, true, false);
     defer a.free(api);
+    try std.testing.expect(has(u8, api, "start(main)") != null);
     try std.testing.expect(has(u8, api, "app.get(\"/up\")") != null);
+    try std.testing.expect(has(u8, api, "resetTestDatabase") == null);
     try std.testing.expect(has(u8, api, "{{") == null);
 }
 
@@ -385,14 +351,58 @@ fn buildZigTemplate(api_only: bool, no_db: bool, use_pg: bool) []const u8 {
     return if (use_pg) build_zig_pg_tmpl else build_zig_sqlite_tmpl;
 }
 
-/// The src/main.zig of a new project: its kind (API or pages) and its database.
-fn mainZigTemplate(api_only: bool, no_db: bool, use_pg: bool) []const u8 {
-    if (api_only) {
-        if (no_db) return main_zig_api_tmpl;
-        return if (use_pg) main_zig_api_pg_tmpl else main_zig_api_sqlite_tmpl;
+/// The src/main.zig of a new project: the same one function in all of them,
+/// with its database and the error handler of its kind. Caller owns it.
+fn renderMain(allocator: std.mem.Allocator, api_only: bool, no_db: bool, use_pg: bool) ![]u8 {
+    return fill(allocator, main_zig_tmpl, &.{
+        .{ "{{imports}}", if (no_db)
+            "const features = @import(\"features\");\n"
+        else if (use_pg)
+            "const core = @import(\"core\");\nconst features = @import(\"features\");\nconst db = spider.pg;\n"
+        else
+            "const core = @import(\"core\");\nconst features = @import(\"features\");\nconst db = spider.sqlite;\n" },
+        .{ "{{init}}", if (no_db) "_" else "init" },
+        .{
+            "{{database}}",
+            if (no_db) "" else
+                \\    const allocator = init.arena.allocator();
+                \\
+                \\    try db.init(allocator, init.io, .{});
+                \\    defer db.deinit();
+                \\
+                \\    try core.db.migrations.migrate(allocator);
+                \\
+                \\
+        },
+        .{ "{{errors}}", if (api_only) ".always_json = true" else ".template_not_found_is_404 = true" },
+    });
+}
+
+/// `tmpl` with each name replaced by its text. Caller owns it.
+fn fill(allocator: std.mem.Allocator, tmpl: []const u8, vars: []const [2][]const u8) ![]u8 {
+    var out = try allocator.dupe(u8, tmpl);
+    errdefer allocator.free(out);
+    for (vars) |v| {
+        const next = try std.mem.replaceOwned(u8, allocator, out, v[0], v[1]);
+        allocator.free(out);
+        out = next;
     }
-    if (no_db) return main_zig_tmpl;
-    return if (use_pg) main_zig_pg_tmpl else main_zig_sqlite_tmpl;
+    return out;
+}
+
+test "renderMain: one function, whatever the project" {
+    const a = std.testing.allocator;
+    const has = std.mem.indexOf;
+    inline for (.{ false, true }) |api| {
+        inline for (.{ .{ true, false }, .{ false, false }, .{ false, true } }) |kind| {
+            const main = try renderMain(a, api, kind[0], kind[1]);
+            defer a.free(main);
+            try std.testing.expect(has(u8, main, "{{") == null);
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, main, "fn "));
+            try std.testing.expectEqual(!kind[0], has(u8, main, "try core.db.migrations.migrate(allocator);") != null);
+            try std.testing.expectEqual(api, has(u8, main, ".always_json = true") != null);
+        }
+    }
 }
 
 test "new: a project with pages registers its templates with addTemplates" {
@@ -401,42 +411,30 @@ test "new: a project with pages registers its templates with addTemplates" {
         const build = buildZigTemplate(false, kind[0], kind[1]);
         try std.testing.expect(has(u8, build, "addTemplates(b, spider_dep, \"src\")") != null);
         try std.testing.expect(has(u8, build, "generate-templates") == null);
-        try std.testing.expect(has(u8, mainZigTemplate(false, kind[0], kind[1]), "spider_templates") == null);
     }
 }
 
 test "new --api --pg: a PostgreSQL main.zig and build.zig, not the SQLite ones" {
+    const a = std.testing.allocator;
     const has = std.mem.indexOf;
-    const main_pg = mainZigTemplate(true, false, true);
+    const main_pg = try renderMain(a, true, false, true);
+    defer a.free(main_pg);
     try std.testing.expect(has(u8, main_pg, "spider.pg") != null);
     try std.testing.expect(has(u8, main_pg, "sqlite") == null);
-    try std.testing.expect(has(u8, main_pg, "spider_templates") == null);
-    try std.testing.expect(has(u8, main_pg, ".always_json = true") != null);
     const build_pg = buildZigTemplate(true, false, true);
     try std.testing.expect(has(u8, build_pg, ".pg = true") != null);
-    try std.testing.expect(has(u8, build_pg, "addMigrations") != null);
+    try std.testing.expect(has(u8, build_pg, "core_mod.addImport(\"migrations\"") != null);
     try std.testing.expect(has(u8, build_pg, "sqlite") == null);
-
-    try std.testing.expect(has(u8, mainZigTemplate(true, false, false), "spider.sqlite") != null);
     try std.testing.expect(has(u8, buildZigTemplate(true, false, false), "{{sqlite_enabled}}") != null);
-    try std.testing.expect(has(u8, mainZigTemplate(false, false, true), "spider.pg") != null);
-    try std.testing.expect(has(u8, mainZigTemplate(true, true, false), "db.init") == null);
 }
 
-test "generated main.zig: spider check and spider routes never migrate" {
+test "generated build.zig: the tests of the app have a database of their own" {
     const has = std.mem.indexOf;
-    inline for (.{ main_zig_pg_tmpl, main_zig_api_pg_tmpl, main_zig_sqlite_tmpl, main_zig_api_sqlite_tmpl }) |tmpl| {
-        try std.testing.expect(has(u8, tmpl, "if (!inspecting())") != null);
-    }
-    // Only what Spider 0.11.0 has (spider.env), so a project of this CLI
-    // builds on the release it pins.
-    inline for (.{ main_zig_pg_tmpl, main_zig_api_pg_tmpl, main_zig_sqlite_tmpl, main_zig_api_sqlite_tmpl }) |tmpl| {
-        try std.testing.expect(has(u8, tmpl, "spider.inspecting") == null);
-    }
-    // PostgreSQL: the check report lists the app's migrations.
-    inline for (.{ main_zig_pg_tmpl, main_zig_api_pg_tmpl }) |tmpl| {
-        try std.testing.expect(has(u8, tmpl, "if (inspecting()) _ = server.migrations(migrations);") != null);
-    }
+    for ([_][]const u8{ build_zig_pg_tmpl, build_zig_api_pg_tmpl }) |tmpl|
+        try std.testing.expect(has(u8, tmpl, "run_unit_tests.setEnvironmentVariable(\"PG_DB\", \"{{zon_name}}_test\");") != null);
+    try std.testing.expect(has(u8, build_zig_sqlite_tmpl, sqlite_test_database) != null);
+    try std.testing.expect(has(u8, build_zig_api_tmpl, "{{test_database}}") != null);
+    try std.testing.expect(has(u8, build_zig_tmpl, "setEnvironmentVariable") == null);
 }
 
 test "the generated toast shows the event spider.errorHandler sends to htmx" {
@@ -684,7 +682,6 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8, ui_ki
     std.debug.print("Creating {s}...\n", .{app_name});
 
     const selected_build_zig_tmpl = buildZigTemplate(api_only, effective_no_db, use_pg);
-    const selected_main_zig_tmpl = mainZigTemplate(api_only, effective_no_db, use_pg);
     const selected_env_example_tmpl = if (effective_no_db) env_example_nodb_tmpl else if (use_pg) env_example_pg_tmpl else env_example_tmpl;
 
     // For API projects, use sqlite_enabled flag in build.zig.api.template
@@ -694,7 +691,6 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8, ui_ki
         .{ "build.zig", selected_build_zig_tmpl },
         .{ "build.zig.zon", build_zon_tmpl },
         .{ "spider.config.zig", spider_config_tmpl },
-        .{ "src/main.zig", selected_main_zig_tmpl },
         .{ "src/styles.css", styles_css_tmpl },
         .{ "src/core/mod.zig", core_mod_tmpl },
         .{ "src/features/mod.zig", features_mod_tmpl },
@@ -728,7 +724,6 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8, ui_ki
             .{ "build.zig", selected_build_zig_tmpl },
             .{ "build.zig.zon", build_zon_tmpl },
             .{ "spider.config.zig", spider_config_tmpl },
-            .{ "src/main.zig", selected_main_zig_tmpl },
             .{ "src/core/mod.zig", core_mod_tmpl },
             .{ "src/features/mod.zig", features_mod_api_tmpl },
             .{ "Dockerfile", dockerfile_tmpl },
@@ -773,9 +768,22 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8, ui_ki
         }
     }
 
+    {
+        const main_zig = renderMain(allocator, api_only, effective_no_db, use_pg) catch |err| {
+            fail_err = err;
+            return err;
+        };
+        defer allocator.free(main_zig);
+        writeFile(io, project_dir, "src/main.zig", main_zig) catch |err| {
+            fail_err = err;
+            return err;
+        };
+        std.debug.print("  create  {s}/src/main.zig\n", .{app_name});
+    }
+
     // A first test that sends a request to the app (spider.testing.start).
     {
-        const app_test = renderAppTest(allocator, app_name, api_only, effective_no_db, use_pg) catch |err| {
+        const app_test = renderAppTest(allocator, api_only, effective_no_db, use_pg) catch |err| {
             fail_err = err;
             return err;
         };
@@ -891,10 +899,9 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8, ui_ki
         std.debug.print("  create  {s}/src/core/db/migrations/\n", .{app_name});
     }
 
-    if (!effective_no_db and !use_pg) {
-        const db_module = "sqlite";
-        const selected_migrations_tmpl = migrations_zig_sqlite_tmpl;
-        const migrations_content = render(allocator, selected_migrations_tmpl, app_name, zon_safe_name, fingerprint, db_module, sqlite_enabled) catch |err| {
+    if (!effective_no_db) {
+        const selected_migrations_tmpl = if (use_pg) migrations_embedded_tmpl else migrations_zig_sqlite_tmpl;
+        const migrations_content = render(allocator, selected_migrations_tmpl, app_name, zon_safe_name, fingerprint, if (use_pg) "pg" else "sqlite", sqlite_enabled) catch |err| {
             fail_err = err;
             return err;
         };

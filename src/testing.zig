@@ -51,7 +51,7 @@ pub const expectRoutes = @import("routing/expect_routes.zig").expectRoutes;
 /// The app follows Spider's conventions (conventions.zig): fails with
 /// `error.ConventionsViolated`, listing each problem with its file, line
 /// and fix — the same report as `spider check`. Warnings alone do not
-/// fail it. Generated apps call it from a test in src/main.zig. Finds the
+/// fail it. Generated apps call it from a test in src/app_test.zig. Finds the
 /// project root by walking up from the working directory to
 /// build.zig.zon (`error.ProjectRootNotFound` when none is found 20
 /// levels up). For tests only: it uses `std.testing`.

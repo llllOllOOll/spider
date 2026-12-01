@@ -104,7 +104,7 @@ const Generator = struct {
             .names = names,
             .folder = try std.fmt.allocPrint(arena, "src/features/{s}", .{names.plural}),
             .api = api,
-            .db = auth_local.databaseOf(main_src) orelse
+            .db = auth_local.databaseOf(io, arena, root) orelse
                 fail("this project has no database, and a feature keeps its records in a table: create the project with one (`spider new <name>`, or `--pg`)", .{}),
             .auth = feature_access.authOf(main_src),
         };

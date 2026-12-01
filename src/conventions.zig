@@ -3,7 +3,7 @@
 //! a line and the fix, instead of relying on everyone (or every coding
 //! agent) having read the docs.
 //!
-//! Used by `spider check` and, in generated apps, by a test in src/main.zig
+//! Used by `spider check` and, in generated apps, by a test in src/app_test.zig
 //! (`spider.testing.expectConventions()`), so `zig build test` enforces it.
 //!
 //! Errors:
