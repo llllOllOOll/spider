@@ -315,6 +315,8 @@ used.
   the theme (light and dark, `src/theme.css`), one `NavBar`, a home page of 24
   lines. Gone: the sidebar, the mobile bar, the made-up user and the links to
   pages that did not exist. An app made before keeps what it has.
+  The themes daisyUI ships stay out of its CSS (`themes: false`), and
+  `spider ui use daisyui` does the same in an app that has `src/theme.css`.
 - **`spider ui add confirm-dialog` puts `<ConfirmDialog />` in the layout**, and
   `spider ui remove` takes it out.
 - A project on htmx 2 shows the answer of a refused form (422): `spider new` and

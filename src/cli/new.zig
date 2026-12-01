@@ -804,7 +804,10 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8, ui_ki
 
     if (!api_only) {
         // UI kit layer: templates use ui-* classes defined here (spider ui).
-        writeFile(io, project_dir, "src/ui.css", ui_kit.css) catch |err| {
+        // The app has colors of its own: addComponents writes src/theme.css.
+        const ui_css = try ui_kit.cssFor(allocator, true);
+        defer allocator.free(ui_css);
+        writeFile(io, project_dir, "src/ui.css", ui_css) catch |err| {
             fail_err = err;
             return err;
         };

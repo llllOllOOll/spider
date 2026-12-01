@@ -16,6 +16,22 @@ pub const Kit = struct {
     name: []const u8,
     css: []const u8,
     about: []const u8,
+
+    /// The src/ui.css of an app. With colors of its own (src/theme.css), the
+    /// themes daisyUI ships would be CSS nobody sees; without, they are all
+    /// the colors the app has. Caller owns it.
+    pub fn cssFor(kit: Kit, allocator: std.mem.Allocator, own_theme: bool) ![]u8 {
+        if (!own_theme) return allocator.dupe(u8, kit.css);
+        return std.mem.replaceOwned(u8, allocator, kit.css, daisy_plugin_line, daisy_plugin_no_themes);
+    }
+
+    /// Whether `css` is this kit as `cssFor` writes it, one way or the other.
+    fn wrote(kit: Kit, allocator: std.mem.Allocator, css: []const u8) !bool {
+        if (std.mem.eql(u8, css, kit.css)) return true;
+        const themed = try kit.cssFor(allocator, true);
+        defer allocator.free(themed);
+        return std.mem.eql(u8, css, themed);
+    }
 };
 
 pub const kits = [_]Kit{
@@ -42,6 +58,7 @@ pub fn detect(ui_css: []const u8) ?[]const u8 {
 
 const import_line = "@import \"./ui.css\";";
 const daisy_plugin_line = "@plugin \"../bin/daisyui.mjs\";";
+const daisy_plugin_no_themes = "@plugin \"../bin/daisyui.mjs\" { themes: false; }";
 
 /// styles.css importing ui.css, without the daisyUI @plugin line an app
 /// generated before UI kits had there (ui.css loads it when the kit is
@@ -204,19 +221,22 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, args: []const []const u8) !
         return 2;
     };
 
+    const own_theme = if (root.access(io, "src/theme.css", .{})) |_| true else |_| false;
+    const css = try kit.cssFor(allocator, own_theme);
+    defer allocator.free(css);
     if (current) |c| {
-        if (std.mem.eql(u8, c, kit.css)) {
+        if (std.mem.eql(u8, c, css)) {
             say("Already using {s}.\n", .{kit.name});
             return 0;
         }
-        const pristine = if (current_kit) |ck| if (find(ck)) |k| std.mem.eql(u8, c, k.css) else false else false;
+        const pristine = if (current_kit) |ck| if (find(ck)) |k| try k.wrote(allocator, c) else false else false;
         if (!pristine and !force) {
             say("error: src/ui.css has changes of yours (it isn't the stock \"{s}\" kit); switching\nreplaces the whole file. Copy what you want to keep, then run again with --force.\n", .{current_kit orelse "custom"});
             return 2;
         }
     }
 
-    try fs_utils.writeFile(io, root, ui_path, kit.css);
+    try fs_utils.writeFile(io, root, ui_path, css);
     say("  {s}  {s} ({s})\n", .{ if (current == null) "create" else "update", ui_path, kit.name });
     if (root.readFileAlloc(io, "src/styles.css", allocator, .limited(1024 * 1024))) |styles| {
         defer allocator.free(styles);
@@ -254,6 +274,28 @@ test "detect: the kit on ui.css's first line" {
     try t.expectEqualStrings("daisyui", detect(find("daisyui").?.css).?);
     try t.expectEqualStrings("tailwind", detect(find("tailwind").?.css).?);
     try t.expect(detect("@layer components {}") == null);
+}
+
+test "Kit: daisyUI's own themes only in an app without src/theme.css" {
+    const a = t.allocator;
+    const daisy = find("daisyui").?;
+    const themed = try daisy.cssFor(a, true);
+    defer a.free(themed);
+    try t.expect(std.mem.indexOf(u8, themed, "\n" ++ daisy_plugin_no_themes ++ "\n") != null);
+    try t.expect(std.mem.indexOf(u8, themed, daisy_plugin_line) == null);
+    const plain = try daisy.cssFor(a, false);
+    defer a.free(plain);
+    try t.expect(std.mem.indexOf(u8, plain, "\n" ++ daisy_plugin_line ++ "\n") != null);
+
+    // Both are the kit as it came: `spider ui use` may replace them.
+    try t.expect(try daisy.wrote(a, themed));
+    try t.expect(try daisy.wrote(a, plain));
+    try t.expect(!try daisy.wrote(a, "/* spider-ui: daisyui */\n.ui-mine {}\n"));
+
+    const tailwind = find("tailwind").?;
+    const same = try tailwind.cssFor(a, true);
+    defer a.free(same);
+    try t.expectEqualStrings(tailwind.css, same);
 }
 
 test "isDaisyClass: daisyUI components, not ui-* or look-alike utilities" {
