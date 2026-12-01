@@ -1,0 +1,52 @@
+/* The theme: every color of the app, each with its light and its dark value.
+ * Tailwind makes the utilities from these names (bg-base-200, text-primary),
+ * and a "-content" color is the text on top of the color it is named after.
+ * `spider check` reads the contrast of every pair.
+ */
+:root {
+  color-scheme: light dark;
+
+  --color-base-100: light-dark(#ffffff, #12161c); /* the page */
+  --color-base-200: light-dark(#f4f6f9, #1a2029); /* cards, panels, menus */
+  --color-base-300: light-dark(#dfe4ea, #2c3440); /* borders, hover */
+  --color-base-content: light-dark(#1a222c, #e6ebf1);
+
+  --color-primary: light-dark(#0b6e4f, #4fd6a5);
+  --color-primary-content: light-dark(#ffffff, #06231a);
+  --color-secondary: light-dark(#4f46c8, #a9a1ff);
+  --color-secondary-content: light-dark(#ffffff, #120f33);
+  --color-accent: light-dark(#9a4316, #f5a97f);
+  --color-accent-content: light-dark(#ffffff, #2b1206);
+  --color-neutral: light-dark(#2b3440, #39434f);
+  --color-neutral-content: light-dark(#f5f7fa, #f0f3f6);
+
+  --color-info: light-dark(#1f5fbf, #7db3f7);
+  --color-info-content: light-dark(#ffffff, #08203f);
+  --color-success: light-dark(#1d7a3e, #6fd08c);
+  --color-success-content: light-dark(#ffffff, #05230f);
+  --color-warning: light-dark(#8a5a00, #f0b84a);
+  --color-warning-content: light-dark(#ffffff, #2b1c00);
+  --color-error: light-dark(#b4232f, #f58a91);
+  --color-error-content: light-dark(#ffffff, #33080c);
+
+  --radius-selector: 0.5rem;
+  --radius-field: 0.5rem;
+  --radius-box: 0.75rem;
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+/* The person's choice, kept by public/js/theme.js. None: the system's. */
+[data-appearance="light"] { color-scheme: light; }
+[data-appearance="dark"] { color-scheme: dark; }
+
+/* A scheme changes the colors that are its own; the rest stay. */
+[data-scheme="ocean"] {
+  --color-primary: light-dark(#1b5fa8, #7cb8f5);
+  --color-primary-content: light-dark(#ffffff, #07203a);
+  --color-secondary: light-dark(#0d6b74, #6fd3dc);
+  --color-secondary-content: light-dark(#ffffff, #04262a);
+}

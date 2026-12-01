@@ -1,0 +1,14 @@
+-- props: cancel = "Cancel", confirm = "Confirm"
+<!-- Once in the layout: asks what `hx-confirm` says, for every element of the
+     page (public/js/confirm.js). -->
+<dialog id="confirm-dialog"
+        class="m-auto w-[calc(100%-2rem)] max-w-sm rounded-xl bg-base-200 p-6 text-base-content shadow-2xl backdrop:bg-black/50"
+        aria-labelledby="confirm-question">
+    <form method="dialog" class="flex flex-col gap-4">
+        <p id="confirm-question" class="text-lg font-bold"></p>
+        <div class="flex justify-end gap-2">
+            <Button label="{ cancel }" variant="ghost" value="no" autofocus />
+            <Button label="{ confirm }" variant="error" value="yes" />
+        </div>
+    </form>
+</dialog>

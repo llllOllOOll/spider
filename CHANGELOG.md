@@ -56,6 +56,8 @@ used.
 
 ### Fixed
 
+- **`spider dev` finds a template added while it runs**: a new page failed with
+  "no template named" until it was started again.
 - **The value of a prop is read as an attribute's.** `href="/books/{ id }"`
   printed `{ id }`; `title="{ name }!"` stopped the build and, with the
   templates read from disk, the server; an attribute with no value, in single
@@ -352,6 +354,19 @@ used.
 
 ### Added
 
+- **`spider ui add <name>...`** copies components into
+  `src/shared/components/`, where they are the app's to edit, with the
+  components, the script and the stylesheet they need: button, icon-button,
+  button-link, badge, field, page-header, empty-state, stat, tabs, nav, modal,
+  confirm-dialog, theme, theme-select. They are Tailwind and the `ui-*` classes
+  every kit has, and work with htmx 2 and 4. `spider ui list` says which are
+  installed, which the app edited and which have a newer version (`ui.lock`
+  records what was written); `spider ui remove` refuses one that is used.
+- **`spider ui catalog`** writes the page `/components`, with every component
+  the app has and how it is called. It answers only while developing.
+- **`spider check` reads the contrast of `src/theme.css`** (`theme-contrast`):
+  a text color hard to read on its surface, in light, in dark and in each
+  scheme.
 - **A component takes extra attributes**: `...attrs` in its `-- props:` line
   and `{ attrs }` in its element. `<Button label="Save" hx-post="/books/{ id }"
   disabled="{ locked }" />` gives them, read in the caller's scope; a name that

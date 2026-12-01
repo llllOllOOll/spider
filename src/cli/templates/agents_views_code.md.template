@@ -2,6 +2,8 @@
   `<Button label="Save" hx-post="/books" />`); an element with a style of its
   own, used once, is a class. A shared component knows nothing of the domain:
   `ProductCard` is its feature's, `EmptyState` is shared.
+- Before writing a shared component, see `spider ui list`: `spider ui add
+  button field modal` copies them into `src/shared/components/`, to be edited.
 - A component lists the values of a variant (`variant: primary|ghost =
   "primary"`) and takes the attributes of where it is used with `...attrs`,
   written `{ attrs }` in its element.

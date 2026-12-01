@@ -23,6 +23,7 @@
 | Fail on routes without access (app with auth) | `spider routes --check` |
 | Snapshot / compare the route table | `spider routes --lock` / `spider routes --diff` |
 | UI kit in use / switch it (views apps) | `spider ui` / `spider ui use <daisyui\|tailwind>` |
+| Components: which there are / copy / see them at /components | `spider ui list` / `spider ui add <name>...` / `spider ui catalog` |
 | Icon sets in use / add or remove one | `spider icons` / `spider icons add\|remove <set>` |
 | Installable PWA (manifest, service worker) | `spider add pwa` / `spider remove pwa` |
 | Help | `spider help` |

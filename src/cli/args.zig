@@ -167,7 +167,7 @@ pub const overview =
     \\  generate, g           Generate code: feature <name>, auth
     \\  migrate               Run pending database migrations (modules first, then the app)
     \\  routes                List the app's routes (method, path, access, flags)
-    \\  ui                    Show or switch the UI kit (daisyui, tailwind)
+    \\  ui                    The UI kit (daisyui, tailwind) and the components (list, add)
     \\  icons                 Show, add or remove icon sets (heroicons, lucide, tabler)
     \\  add pwa               Make the app an installable PWA (manifest, service worker)
     \\  remove pwa            Remove the PWA (and unregister it from browsers)
@@ -271,6 +271,10 @@ pub fn commandHelp(cmd: Command) []const u8 {
         ,
         .ui =>
         \\Usage: spider ui [use <kit> [--force]]
+        \\       spider ui list
+        \\       spider ui add <name>... | --all  [--overwrite]
+        \\       spider ui remove <name>...  [--overwrite]
+        \\       spider ui catalog
         \\
         \\Templates use ui-* classes (ui-btn, ui-input, ui-card, ui-menu, ...)
         \\defined in src/ui.css; only that file knows the UI kit. Without
@@ -280,6 +284,18 @@ pub fn commandHelp(cmd: Command) []const u8 {
         \\              tailwind (plain Tailwind, same color names). Refuses if
         \\              you edited src/ui.css, unless --force. Lists template
         \\              lines that still use the old kit's classes directly.
+        \\
+        \\Components are copied into src/shared/components/ and are the app's to
+        \\edit; ui.lock (commit it) records what was added.
+        \\
+        \\  list        the components there are, which the app has, which it edited
+        \\              and which have a newer version
+        \\  add         copy them, with the components and scripts they need. A file
+        \\              that is there is kept, unless --overwrite
+        \\  remove      delete them; refuses one that is used or was edited (the
+        \\              latter unless --overwrite)
+        \\  catalog     write the page /components, with every component the app has;
+        \\              it answers only while developing
         \\
         ,
         .icons =>

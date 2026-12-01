@@ -167,6 +167,9 @@ src/cli/              `spider` CLI; src/cli/templates/*.template = files it gene
                       not the CLI's; main.zig hands a project to the CLI of its
                       release (~/.cache/spider/cli/X.Y.Z; SPIDER_DISPATCH=0 off);
                       checksums.zig = SHA-256 of what `spider install` downloads
+                      ui.zig = the UI kit; ui_registry.zig = the components
+                      `spider ui add` copies (templates/ui/), ui_components.zig,
+                      ui_lock.zig (ui.lock), ui_catalog.zig (/components)
                       dev.zig = `spider dev` (supervises `zig build dev --watch` and
                       the app; build.zig's devStep() + src/dev_notify_tool.zig)
 modules/pg|sqlite|r2|qrcode|xlsx   separate packages re-exported as spider.pg etc.
@@ -226,7 +229,8 @@ Per-request memory: `c.arena` (reset between requests on the same connection).
   own files with `spider.addMigrations` (build.zig) and
   `server.migrations(...)`. The official modules are in the `spider-modules`
   repository; `scripts/ecosystem.sh` there is the release gate.
-- App conventions: `src/conventions.zig` (rules) behind
+- App conventions: `src/conventions.zig` (rules; `theme_contrast.zig` the
+  theme's) behind
   `spider.testing.expectConventions()` (generated apps run it in `zig build
   test`) and `spider check` (CLI, via the spider_testing module).
 - Access checks for apps: `spider.testing.expectRoutes(group, rows)` (a

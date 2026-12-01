@@ -1,0 +1,10 @@
+const spider = @import("spider");
+const controller = @import("controller.zig");
+
+pub fn build() spider.Group {
+    var components = spider.Group.init("/components");
+
+    _ = components.get("", controller.index, .{ .public = true });
+
+    return components;
+}

@@ -138,6 +138,9 @@ pub fn find(arena: Allocator, id: i64) !?Product {
 - A component takes its variants as a list of values, and the attributes of
   the place it is used in with `...attrs`: a wrong variant or a misspelled name
   does not compile. A prop per attribute is not needed.
+- `spider ui list` shows the components Spider has; `spider ui add button field
+  modal` copies them into `src/shared/components/`, where they are the app's to
+  edit, and `spider ui catalog` shows every one at `/components`.
 - Components are PascalCase files. Those of one feature live in its `views/`;
   those any feature may use, in `src/shared/`. A shared component knows
   nothing of the domain: `ProductCard` is a feature's, `EmptyState` is shared.
@@ -151,7 +154,9 @@ pub fn find(arena: Allocator, id: i64) !?Product {
 - `ui-*` classes and Tailwind utilities; no class of the UI kit, no `style=`,
   no pasted `<svg>` (`spider check`).
 - Colors by their names in the theme (`bg-base-200`, `text-primary`), never a
-  fixed color: light and dark follow by themselves.
+  fixed color: light and dark follow by themselves. Each is written once, in
+  `src/theme.css`, with its light and its dark value; `spider check` reads the
+  contrast.
 - Use what the browser has: `<dialog>` for a modal, `<label>` around its
   input, `<details>` for what opens.
 - Nothing fake: no link to a page that does not exist, no made-up name or
@@ -168,12 +173,15 @@ pub fn find(arena: Allocator, id: i64) !?Product {
 ```
 
 ```html
--- props: label!, error = ""
+-- props: label!, error = "", hint = ""
 <label class="ui-field">
     <span class="ui-label">{ label }</span>
     { slot }
+    if (hint != "") {
+        <span class="text-sm text-base-content/70">{ hint }</span>
+    }
     if (error != "") {
-        <span class="ui-error" role="alert">{ error }</span>
+        <span class="text-sm text-error" role="alert">{ error }</span>
     }
 </label>
 ```

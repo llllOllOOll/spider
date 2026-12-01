@@ -1,0 +1,17 @@
+-- props: appearance = "Appearance", scheme = "Color scheme"
+<!-- Needs public/js/theme.js; the schemes are those of src/theme.css. -->
+<label>
+    <span class="sr-only">{ appearance }</span>
+    <select class="ui-select h-8 w-auto text-xs" data-appearance-select>
+        <option value="system">System</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+    </select>
+</label>
+<label>
+    <span class="sr-only">{ scheme }</span>
+    <select class="ui-select h-8 w-auto text-xs" data-scheme-select>
+        <option value="default">Forest</option>
+        <option value="ocean">Ocean</option>
+    </select>
+</label>

@@ -1,0 +1,9 @@
+const builtin = @import("builtin");
+const spider = @import("spider");
+
+/// Only while developing: a release answers 404.
+pub fn index(c: *spider.Ctx) !spider.Response {
+    if (builtin.mode != .debug) return error.NotFound;
+
+    return c.view("components/catalog", .{ .title = "Components" }, .{});
+}

@@ -1,0 +1,13 @@
+-- props: label!, tone: neutral|primary|success|warning|error = "neutral", icon = "", ...attrs
+<span class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium
+             if (tone == "primary") { bg-primary text-primary-content }
+             else if (tone == "success") { bg-success text-success-content }
+             else if (tone == "warning") { bg-warning text-warning-content }
+             else if (tone == "error") { bg-error text-error-content }
+             else { bg-base-300 text-base-content }"
+      { attrs }>
+    if (icon != "") {
+        <span class="{ icon } size-3.5" aria-hidden="true"></span>
+    }
+    { label }
+</span>

@@ -1,0 +1,11 @@
+-- props: label!, href!, icon = "", active: bool = false, count = "", ...attrs
+<a class="flex items-center gap-3 rounded-md px-3 py-2 text-sm if (active) { bg-base-300 font-medium } else { hover:bg-base-300 }"
+   href="{ href }" aria-current="if (active) { page } else { false }" { attrs }>
+    if (icon != "") {
+        <span class="{ icon } size-5" aria-hidden="true"></span>
+    }
+    <span class="flex-1">{ label }</span>
+    if (count != "") {
+        <span class="text-xs text-base-content/70">{ count }</span>
+    }
+</a>

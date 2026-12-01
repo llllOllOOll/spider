@@ -1,0 +1,11 @@
+-- props: label!, error = "", hint = ""
+<label class="ui-field">
+    <span class="ui-label">{ label }</span>
+    { slot }
+    if (hint != "") {
+        <span class="text-sm text-base-content/70">{ hint }</span>
+    }
+    if (error != "") {
+        <span class="text-sm text-error" role="alert">{ error }</span>
+    }
+</label>

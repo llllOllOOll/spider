@@ -198,6 +198,10 @@ test {
     _ = @import("install.zig");
     _ = ui_mod;
     _ = icons_mod;
+    _ = @import("ui_catalog.zig");
+    _ = @import("ui_components.zig");
+    _ = @import("ui_lock.zig");
+    _ = @import("ui_registry.zig");
     _ = pwa_mod;
     _ = check_mod;
     _ = modules_cmd;

@@ -1,0 +1,7 @@
+-- props: label!, href!, variant: primary|ghost|error = "primary", icon = "", ...attrs
+<a class="ui-btn ui-btn-{ variant }" href="{ href }" { attrs }>
+    if (icon != "") {
+        <span class="{ icon } size-5" aria-hidden="true"></span>
+    }
+    { label }
+</a>

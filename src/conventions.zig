@@ -13,6 +13,7 @@
 //!   bool-attr              disabled/checked/selected/... given "{ expr }" (on even when false)
 //!   feature-not-registered a feature folder missing from src/features/mod.zig
 //!   template-syntax        a template that does not parse (the page answers 500)
+//!   theme-contrast         a text color of src/theme.css hard to read on its surface
 //!   component-props        a call to a component that declares its props
 //!                          (`-- props:`) with a prop it does not declare, or a
 //!                          literal of the wrong type (`year="x"` for `year: int`)
@@ -35,6 +36,7 @@ const slashPath = @import("internal/paths.zig").slashPath;
 const template_parser = @import("render/parser.zig");
 const props_decl = @import("render/props_decl.zig");
 const ast = @import("render/ast.zig");
+const theme_contrast = @import("theme_contrast.zig");
 
 /// How serious an issue is. `err` fails `spider check` and
 /// `spider.testing.expectConventions()`; `warn` is only listed, and fails
@@ -144,7 +146,17 @@ pub fn check(io: std.Io, arena: std.mem.Allocator, root: std.Io.Dir, report: *Re
         }
     }
     try checkComponentProps(report, templates.items);
+    try checkTheme(report, readOrEmpty(io, arena, root, "src/theme.css"));
     try checkFeatures(io, arena, root, report);
+}
+
+/// The `theme-contrast` rule: a text color of src/theme.css that is hard to
+/// read on the color it goes on.
+pub fn checkTheme(report: *Report, css: []const u8) !void {
+    for (try theme_contrast.problems(report.arena, css)) |p| {
+        const scheme = if (p.scheme.len == 0) "" else try std.fmt.allocPrint(report.arena, ", scheme {s}", .{p.scheme});
+        try report.add(.err, "src/theme.css", p.line, "theme-contrast", "`{s}` on `{s}` has a contrast of {d:.2} ({t}{s}); text needs 4.5", .{ p.pair.text, p.pair.on, p.ratio, p.mode, scheme }, "make one of the two colors lighter or darker");
+    }
 }
 
 /// A template file: its path from the project root and its text.
@@ -720,6 +732,16 @@ test "checkTemplate: bool-attr — a boolean attribute given { expr } stays on w
     try t.expectEqualStrings("bool-attr", r.issues.items[0].rule);
     try t.expectEqual(@as(usize, 1), r.issues.items[0].line);
     try t.expectEqual(@as(usize, 2), r.issues.items[1].line);
+}
+
+test "checkTheme: theme-contrast — a text color hard to read, with its line" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var r = testReport(&arena);
+    try checkTheme(&r, ":root {\n  --color-base-100: #ffffff;\n  --color-base-content: light-dark(#999999, #111111);\n}");
+    try t.expectEqual(1, r.issues.items.len);
+    try t.expectEqualStrings("`base-content` on `base-100` has a contrast of 2.85 (light); text needs 4.5", r.issues.items[0].message);
+    try t.expectEqual(3, r.issues.items[0].line);
 }
 
 test "isKitClass" {

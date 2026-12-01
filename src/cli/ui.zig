@@ -1,4 +1,5 @@
-//! UI kits: `spider ui [use <kit>]`.
+//! `spider ui`: the UI kit (`use <kit>`) and the components (`list`, `add`,
+//! `remove`, `catalog`: ui_components.zig, ui_catalog.zig).
 //!
 //! Generated templates use ui-* classes (ui-btn, ui-input, ui-card, ...)
 //! defined in src/ui.css, never a kit's own classes. A kit is one version of
@@ -8,6 +9,8 @@
 
 const std = @import("std");
 const fs_utils = @import("fs_utils.zig");
+const ui_catalog = @import("ui_catalog.zig");
+const ui_components = @import("ui_components.zig");
 
 pub const Kit = struct {
     name: []const u8,
@@ -125,11 +128,43 @@ fn say(comptime fmt: []const u8, args: anytype) void {
     std.debug.print(fmt, args);
 }
 
+const ComponentsCommand = enum {
+    list,
+    add,
+    remove,
+    catalog,
+
+    fn fromName(name: []const u8) ?ComponentsCommand {
+        return std.meta.stringToEnum(ComponentsCommand, name);
+    }
+};
+
+fn runComponents(io: std.Io, allocator: std.mem.Allocator, root: std.Io.Dir, command: ComponentsCommand, args: []const []const u8) !u8 {
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    if (root.access(io, "src/shared", .{})) |_| {} else |_| {
+        say("error: no src/shared: components are for an app with HTML views\n", .{});
+        return 2;
+    }
+    var app = try ui_components.App.open(io, arena.allocator(), root);
+    switch (command) {
+        .list => try ui_components.list(app),
+        .add => return ui_components.add(&app, args),
+        .remove => return ui_components.remove(&app, args),
+        .catalog => return ui_catalog.run(app),
+    }
+    return 0;
+}
+
 pub fn run(io: std.Io, allocator: std.mem.Allocator, args: []const []const u8) !u8 {
     const root = fs_utils.findProjectRoot(io) catch {
         std.debug.print("error: not inside a Spider app (no build.zig.zon here or above)\n", .{});
         return 2;
     };
+    if (args.len > 0) {
+        if (ComponentsCommand.fromName(args[0])) |command| return runComponents(io, allocator, root, command, args[1..]);
+    }
+
     const ui_path = "src/ui.css";
     const current = root.readFileAlloc(io, ui_path, allocator, .limited(1024 * 1024)) catch null;
     defer if (current) |c| allocator.free(c);
@@ -143,7 +178,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, args: []const []const u8) !
         } else say("src/ui.css has no \"/* spider-ui: <kit>\" first line: custom kit.\n", .{});
         say("\nKits:\n", .{});
         for (kits) |k| say("  {s: <9} {s}\n", .{ k.name, k.about });
-        say("\nSwitch: spider ui use <kit>\n", .{});
+        say("\nSwitch: spider ui use <kit>\nComponents: spider ui list\n", .{});
         return 0;
     }
 
@@ -159,7 +194,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, args: []const []const u8) !
         } else np += 1;
     }
     if (np != 2 or !std.mem.eql(u8, positional[0], "use")) {
-        say("usage: spider ui [use <kit> [--force]]   (see `spider ui --help`)\n", .{});
+        say("usage: spider ui [use <kit> [--force] | list | add <name>... | remove <name>... | catalog]   (see `spider ui --help`)\n", .{});
         return 2;
     }
     const kit = find(positional[1]) orelse {
