@@ -37,10 +37,10 @@ fn allows(mw: ctx_mod.MiddlewareFn, c: *Ctx) !bool {
 const admin_only = &[_][]const u8{"admin"};
 const admin_or_council = &[_][]const u8{ "admin", "council" };
 
-// admin in org A, resident in org B — the exact shape of the reported bug.
+// admin in org A, reader in org B.
 const two_orgs = [_]OrgRole{
     .{ .id = "orgA", .role = "admin" },
-    .{ .id = "orgB", .role = "resident" },
+    .{ .id = "orgB", .role = "reader" },
 };
 
 test "requireOrgRoles: active org without the role is denied even if another org has it" {
@@ -79,7 +79,7 @@ test "requireOrgRoles: several roles in the same active org, any listed role pas
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const orgs = [_]OrgRole{
-        .{ .id = "orgA", .role = "resident" },
+        .{ .id = "orgA", .role = "reader" },
         .{ .id = "orgA", .role = "council" },
         .{ .id = "orgB", .role = "admin" },
     };
@@ -127,7 +127,7 @@ test "Ctx.activeOrgId / hasActiveOrgRole / hasOrgRole" {
     try c.setActiveOrg("orgB");
     try std.testing.expectEqualStrings("orgB", c.activeOrgId().?);
     try std.testing.expect(!c.hasActiveOrgRole("admin"));
-    try std.testing.expect(c.hasActiveOrgRole("resident"));
+    try std.testing.expect(c.hasActiveOrgRole("reader"));
     // hasOrgRole keeps its documented "any org" meaning.
     try std.testing.expect(c.hasOrgRole("admin"));
 }
@@ -192,11 +192,11 @@ test "Ctx.addOrgRole: feeds .org_roles and writes the same _auth_org_N_* params 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var c = bareCtx(arena.allocator());
-    try c.addOrgRole(.{ .org_id = "c1", .org_name = "Tower A", .role = "manager" });
-    try c.addOrgRole(.{ .org_id = "c2", .role = "resident" });
+    try c.addOrgRole(.{ .org_id = "c1", .org_name = "Library A", .role = "manager" });
+    try c.addOrgRole(.{ .org_id = "c2", .role = "reader" });
     try std.testing.expectEqualStrings("2", c.params.get("_auth_orgs_count").?);
     try std.testing.expectEqualStrings("c1", c.params.get("_auth_org_0_id").?);
-    try std.testing.expectEqualStrings("Tower A", c.params.get("_auth_org_0_name").?);
+    try std.testing.expectEqualStrings("Library A", c.params.get("_auth_org_0_name").?);
     try std.testing.expectEqualStrings("manager", c.params.get("_auth_org_0_role").?);
     try std.testing.expectEqualStrings("", c.params.get("_auth_org_1_name").?);
     try std.testing.expect(c.isOrgMember("c2"));
@@ -453,8 +453,8 @@ test "roles and org_roles: nobody signed in is Unauthorized (401); signed in wit
     // Roles set by a middleware that names no user still count as someone.
     var viewer = try makeCtx(a, &.{"viewer"}, &.{});
     try std.testing.expectEqual(@as(?anyerror, error.Forbidden), failure(roles, &viewer));
-    var resident = try makeCtx(a, &.{}, &.{.{ .id = "orgA", .role = "resident" }});
-    try std.testing.expectEqual(@as(?anyerror, error.Forbidden), failure(org_roles, &resident));
+    var reader = try makeCtx(a, &.{}, &.{.{ .id = "orgA", .role = "reader" }});
+    try std.testing.expectEqual(@as(?anyerror, error.Forbidden), failure(org_roles, &reader));
 
     var admin = try makeCtx(a, &.{"admin"}, &.{.{ .id = "orgA", .role = "admin" }});
     try std.testing.expectEqual(@as(?anyerror, null), failure(roles, &admin));

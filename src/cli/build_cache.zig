@@ -1,8 +1,8 @@
 //! Internal: keeps a project's `.zig-cache` small. Zig never deletes an
 //! output from its cache: every build whose inputs changed leaves a new
 //! copy of each executable and test binary in `.zig-cache/o/<hash>/`, and
-//! the old ones stay forever (an app's Debug binary is hundreds of MB: one
-//! working day filled 25 GB). `prune` removes the old copies and keeps the
+//! the old ones stay forever (a Debug binary can be hundreds of MB, and
+//! every build adds one). `prune` removes the old copies and keeps the
 //! newest `keep` of each program, told by Zig's own manifests (they name
 //! each step's current output), so that a program that grows with every
 //! build is pruned too. Only programs (executables and test

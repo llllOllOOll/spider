@@ -128,7 +128,7 @@ pub fn waitForPort(io: std.Io, port: u16) !void {
 /// Stand-in for the JWKS/Keycloak middleware: turns test headers into the
 /// same `_auth_*` params the real provider injects.
 ///   X-Test-Roles: admin,staff          -> realm roles
-///   X-Test-Orgs:  orgA=admin,orgB=resident -> organization roles
+///   X-Test-Orgs:  orgA=admin,orgB=reader -> organization roles
 fn fakeAuth(c: *spider.Ctx, next: spider.NextFn) anyerror!spider.Response {
     if (c.header("X-Test-Roles")) |roles| {
         var i: usize = 0;
@@ -248,7 +248,7 @@ fn dbSession(c: *spider.Ctx, next: spider.NextFn) anyerror!spider.Response {
     try c.setUser(.{ .id = sid });
     if (std.mem.eql(u8, sid, "1")) {
         try c.addRole("editor");
-        try c.addOrgRole(.{ .org_id = "c1", .org_name = "Tower A", .role = "manager" });
+        try c.addOrgRole(.{ .org_id = "c1", .org_name = "Library A", .role = "manager" });
     }
     if (std.mem.eql(u8, sid, "3")) try c.addRole("admin");
     return next(c);
@@ -569,7 +569,7 @@ test "rbac: org_roles on :param route is enforced" {
     var env = TestEnv.init();
     defer env.deinit();
     try expectStatus(401, &env, "/r/org/9", .{});
-    try expectStatus(403, &env, "/r/org/9", .{ .headers = &.{"X-Test-Orgs: orgA=resident"} });
+    try expectStatus(403, &env, "/r/org/9", .{ .headers = &.{"X-Test-Orgs: orgA=reader"} });
     try expectStatus(200, &env, "/r/org/9", .{ .headers = &.{"X-Test-Orgs: orgA=admin"} });
 }
 
@@ -699,7 +699,7 @@ test "policySet: route(.view) lets the owner and admins in; can(.update) tells t
 test "org rbac: role in another org does not open a route while this org is active" {
     var env = TestEnv.init();
     defer env.deinit();
-    const orgs = "X-Test-Orgs: orgA=admin,orgB=resident";
+    const orgs = "X-Test-Orgs: orgA=admin,orgB=reader";
     try expectStatus(403, &env, "/r/org/1", .{ .headers = &.{ orgs, "Cookie: active_org=orgB" } });
     try expectStatus(200, &env, "/r/org/1", .{ .headers = &.{ orgs, "Cookie: active_org=orgA" } });
     try expectStatus(403, &env, "/g/things", .{ .headers = &.{ orgs, "Cookie: active_org=orgB" } });
@@ -714,7 +714,7 @@ test "org rbac: forged active org cookie for a non-member org is denied" {
 test "org rbac: no active org keeps any-org behavior" {
     var env = TestEnv.init();
     defer env.deinit();
-    try expectStatus(200, &env, "/r/org/1", .{ .headers = &.{"X-Test-Orgs: orgA=admin,orgB=resident"} });
+    try expectStatus(200, &env, "/r/org/1", .{ .headers = &.{"X-Test-Orgs: orgA=admin,orgB=reader"} });
 }
 
 test {
@@ -1229,8 +1229,8 @@ test "a refused cross-site request with a length keeps its connection" {
 // Path, headers and request id were slices into the connection's read
 // buffer; reading a body larger than that buffer overwrote them. The route
 // then failed to match (no `.public` meta, so an auth middleware redirected)
-// and headers read back body bytes. Seen in production with Intelbras
-// devices posting events with a photo: every one got 302 to the login.
+// and headers read back body bytes: a
+// client posting a photo to a public route got 302 to the login.
 
 fn requirePublic(c: *spider.Ctx, next: spider.NextFn) !spider.Response {
     if (!c.route().public) return c.text("unauthenticated", .{ .status = .unauthorized });

@@ -214,7 +214,7 @@ pub const Hub = struct {
     // internal: handlers call `Sse.subscribe`, which knows the connection id.
     // Adds `channel` to the connection's subscriptions, keeping the ones it
     // already has — one SSE connection can then serve several channels
-    // (e.g. "condo:X" + "user:Y") instead of the browser opening one
+    // (e.g. "team:X" + "user:Y") instead of the browser opening one
     // EventSource per channel. No-op if already subscribed.
     pub fn addChannel(self: *Hub, conn_id: u64, channel: []const u8) !void {
         self.mutex.lock(self.io) catch return error.LockFailed;
@@ -1449,10 +1449,10 @@ test "Hub: addChannel makes one connection receive emitTo on every subscribed ch
     var hub = Hub.init(testing.allocator, io);
     defer hub.deinit();
 
-    try hub.add(.{ .id = 1, .stream = .{ .socket = sockets[0] }, .channel = "condo:1", .type = .sse });
+    try hub.add(.{ .id = 1, .stream = .{ .socket = sockets[0] }, .channel = "team:1", .type = .sse });
     try hub.addChannel(1, "user:9");
 
-    hub.emitTo("condo:1", "a", .{ .k = 1 });
+    hub.emitTo("team:1", "a", .{ .k = 1 });
     hub.emitTo("user:9", "b", .{ .k = 1 });
     hub.emitTo("other", "c", .{ .k = 1 });
 

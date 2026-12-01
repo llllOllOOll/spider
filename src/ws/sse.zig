@@ -540,7 +540,7 @@ test "Sse: param returns the value for a known key and null for an unknown one" 
     };
 
     try testing.expectEqualStrings("abc-123", sse.param("_auth_sub").?);
-    try testing.expectEqual(@as(?[]const u8, null), sse.param("condo_id"));
+    try testing.expectEqual(@as(?[]const u8, null), sse.param("team_id"));
 }
 
 // ── id: field (was the TDD red spec, now implemented in Hub.emitTo) ────────
@@ -645,10 +645,10 @@ test "Sse: cookie parses the Cookie header, mirroring Ctx.cookie()" {
     defer hub.deinit();
 
     var sse = try testSseWithHeaders(&hub, arena.allocator(), io, &.{
-        .{ "Cookie", "orbitx_condo=abc; session=xyz" },
+        .{ "Cookie", "active_org=abc; session=xyz" },
     });
 
-    try testing.expectEqualStrings("abc", sse.cookie("orbitx_condo").?);
+    try testing.expectEqualStrings("abc", sse.cookie("active_org").?);
     try testing.expectEqualStrings("xyz", sse.cookie("session").?);
     try testing.expectEqual(@as(?[]const u8, null), sse.cookie("missing"));
 }
@@ -786,13 +786,13 @@ test "Sse: subscribe keeps previous channels, join replaces them" {
     defer arena.deinit();
     var sse = Sse{ ._stream = .{ .socket = sockets[0] }, ._hub = &hub, ._conn_id = 1, .arena = arena.allocator(), .io = io };
 
-    try sse.subscribe("condo:1");
+    try sse.subscribe("team:1");
     try sse.subscribe("user:2");
-    try testing.expectEqual(@as(usize, 1), hub.channelCount("condo:1"));
+    try testing.expectEqual(@as(usize, 1), hub.channelCount("team:1"));
     try testing.expectEqual(@as(usize, 1), hub.channelCount("user:2"));
 
     try sse.join("only");
-    try testing.expectEqual(@as(usize, 0), hub.channelCount("condo:1"));
+    try testing.expectEqual(@as(usize, 0), hub.channelCount("team:1"));
     try testing.expectEqual(@as(usize, 0), hub.channelCount("user:2"));
     try testing.expectEqual(@as(usize, 1), hub.channelCount("only"));
 }
@@ -803,10 +803,10 @@ test "Sse: subscribeWithReplay replays missed events from all channels in emit o
     var hub = Hub.init(testing.allocator, io);
     defer hub.deinit();
 
-    hub.emitTo("condo:1", "c1", .{ .k = 1 }); // id 1 (client already saw it)
+    hub.emitTo("team:1", "c1", .{ .k = 1 }); // id 1 (client already saw it)
     hub.emitTo("user:2", "u1", .{ .k = 1 }); // id 2
     hub.emitTo("other", "x", .{ .k = 1 }); // id 3, not subscribed
-    hub.emitTo("condo:1", "c2", .{ .k = 1 }); // id 4
+    hub.emitTo("team:1", "c2", .{ .k = 1 }); // id 4
 
     const sockets = try makeSocketPair();
     defer sockets[1].close(io);
@@ -817,7 +817,7 @@ test "Sse: subscribeWithReplay replays missed events from all channels in emit o
     try hub.add(.{ .id = 1, .stream = .{ .socket = sockets[0] }, .type = .sse });
     var sse = Sse{ ._stream = .{ .socket = sockets[0] }, ._hub = &hub, ._conn_id = 1, .headers = headers, .arena = arena.allocator(), .io = io };
 
-    try sse.subscribeWithReplay(&.{ "condo:1", "user:2" });
+    try sse.subscribeWithReplay(&.{ "team:1", "user:2" });
 
     const expected = "id: 2\nevent: u1\ndata: {\"k\":1}\n\nid: 4\nevent: c2\ndata: {\"k\":1}\n\n";
     var buf: [expected.len]u8 = undefined;

@@ -21,7 +21,7 @@ pub const Options = struct {
     /// Paths whose successful (< 400) requests are not logged — heartbeats,
     /// polling, health checks. Segment globs: "*" matches one segment,
     /// a trailing "**" matches the rest ("/tickets/*/presence",
-    /// "/api/access/intelbras/**"). Errors and 4xx/5xx are always logged.
+    /// "/api/hooks/stock/**"). Errors and 4xx/5xx are always logged.
     quiet_paths: []const []const u8 = &.{},
     /// Also log SSE/WebSocket connections: one line when the stream ends,
     /// with `stream` and how long it stayed open.
@@ -180,9 +180,9 @@ test "pathMatches" {
     try t.expect(pathMatches("/tickets/*/presence", "/tickets/42/presence"));
     try t.expect(!pathMatches("/tickets/*/presence", "/tickets/42/messages"));
     try t.expect(!pathMatches("/tickets/*/presence", "/tickets/presence"));
-    try t.expect(pathMatches("/api/access/intelbras/**", "/api/access/intelbras/auth"));
-    try t.expect(pathMatches("/api/access/intelbras/**", "/api/access/intelbras"));
-    try t.expect(!pathMatches("/api/access/intelbras/**", "/api/access/other"));
+    try t.expect(pathMatches("/api/hooks/stock/**", "/api/hooks/stock/auth"));
+    try t.expect(pathMatches("/api/hooks/stock/**", "/api/hooks/stock"));
+    try t.expect(!pathMatches("/api/hooks/stock/**", "/api/hooks/other"));
     try t.expect(pathMatches("/", "/"));
 }
 

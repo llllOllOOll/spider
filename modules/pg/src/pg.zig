@@ -577,11 +577,11 @@ test "statement cache: optional filters stay out of it (a generic plan would rea
         "SELECT * FROM t WHERE ($3::text != 'restricted' OR m.role = 'admin')",
         "SELECT * FROM t WHERE ($3 <> '' OR t.x)",
         // NULLIF($N, '') tested for null: the same switch, spelled another way.
-        "SELECT * FROM r WHERE r.x < now() AND (NULLIF($1, '') IS NULL OR a.condominium_id = NULLIF($1, '')::uuid)",
+        "SELECT * FROM r WHERE r.x < now() AND (NULLIF($1, '') IS NULL OR a.team_id = NULLIF($1, '')::uuid)",
         "SELECT u.id FROM users u WHERE ((NULLIF($2, '') IS NOT NULL AND u.keycloak_id = $2) OR u.id::text = NULLIF($3, ''))",
         "SELECT * FROM t WHERE t.k = $1 OR NULLIF($2::text, '')::uuid IS NULL",
         // A boolean parameter alone on one side of OR: "include the inactive ones".
-        "SELECT * FROM v WHERE v.k = $1 AND ($2 OR NOT r.by_residence)",
+        "SELECT * FROM v WHERE v.k = $1 AND ($2 OR NOT r.by_branch)",
         "SELECT * FROM c WHERE c.k = $1 AND (c.active OR $2::boolean)",
         "SELECT * FROM a WHERE a.k = $1 AND ($7::boolean OR (c.active AND NOT c.x))",
         "SELECT * FROM t WHERE (NOT $1 OR t.public)",

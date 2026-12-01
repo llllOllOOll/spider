@@ -167,29 +167,29 @@ fn everything(gpa: std.mem.Allocator) !*xlsx.Workbook {
     try layout.setPageSetup(.{ .paper = .a4, .orientation = .landscape, .margins = .{ .left = xlsx.cm(1.5), .right = xlsx.cm(1.5) } });
 
     // Exactly 31 characters, with accents and a dash.
-    const long_name = try wb.addSheet("Café occupancy report — block A");
+    const long_name = try wb.addSheet("Café inventory report — floor A");
     try long_name.setColumnWidth(0, 60);
     try long_name.set(0, 0, text("The name of this sheet has 31 characters, the most allowed."));
-    try long_name.set(1, 0, text("It must show whole on the tab: Café occupancy report — block A"));
+    try long_name.set(1, 0, text("It must show whole on the tab: Café inventory report — floor A"));
     return wb;
 }
 
 const options = [_][]const u8{
-    "Approve the lobby renovation",
-    "Approve with budget changes",
+    "Open a new reading room",
+    "Open it with a smaller budget",
     "Postpone to the next meeting",
-    "Do not approve",
+    "Do not open it",
 };
 const first_names = [_][]const u8{ "Alex", "Sam", "Jordan", "Taylor", "Morgan", "Casey", "Riley", "Jamie", "Avery", "Quinn", "Robin", "Drew", "Chris", "Pat", "Jesse", "Logan" };
 const last_names = [_][]const u8{ "Doe", "Example", "Test", "Sample", "Fictional", "Madeup", "Placeholder", "Generic", "Mock", "Anyone", "Demo" };
-const roles = [_][]const u8{ "Owner", "Owner", "Owner", "Proxy", "Resident" };
+const roles = [_][]const u8{ "Member", "Member", "Member", "Guest", "Librarian" };
 const reasons = [_][]const u8{
     "",
     "",
     "",
-    "The current lobby cannot hold the deliveries.",
-    "I would rather wait for the year's accounts to close.",
-    "The budget presented is above what was agreed.",
+    "The current room is always full.",
+    "I would rather wait for the new books to arrive.",
+    "The budget presented is above what was agreed on.",
     "I agree, as long as the work takes no more than two months.",
 };
 const vote_count = 200;
@@ -216,7 +216,7 @@ fn poll(gpa: std.mem.Allocator) !*xlsx.Workbook {
     try result.setColumnWidth(0, 40);
     try result.setColumnWidth(1, 12);
     try result.setColumnWidth(2, 14);
-    try result.setRow(0, 0, &.{ text("Option"), text("Units"), text("Percent") }, header);
+    try result.setRow(0, 0, &.{ text("Option"), text("Votes"), text("Percent") }, header);
     for (options, counts, 1..) |option, count, row| {
         try result.set(@intCast(row), 0, text(option));
         try result.set(@intCast(row), 1, .int(count));
@@ -234,7 +234,7 @@ fn poll(gpa: std.mem.Allocator) !*xlsx.Workbook {
     const widths = [_]f64{ 18, 28, 16, 38, 18, 52 };
     for (widths, 0..) |width, col| try votes.setColumnWidth(@intCast(col), width);
     try votes.setRow(0, 0, &.{
-        text("Unit"),
+        text("Seat"),
         text("Who voted"),
         text("Relation"),
         text("Options chosen"),
@@ -246,8 +246,8 @@ fn poll(gpa: std.mem.Allocator) !*xlsx.Workbook {
     const opened_at: i64 = 1_789_981_200;
     for (0..vote_count) |voter| {
         const row: u32 = @intCast(voter + 1);
-        var unit_buffer: [32]u8 = undefined;
-        const unit = try std.fmt.bufPrint(&unit_buffer, "Block {c} - {d}", .{
+        var seat_buffer: [32]u8 = undefined;
+        const seat = try std.fmt.bufPrint(&seat_buffer, "Room {c} - {d}", .{
             @as(u8, 'A' + @as(u8, @intCast(voter / 50))),
             (voter % 50 / 5 + 1) * 100 + voter % 5 + 1,
         });
@@ -256,7 +256,7 @@ fn poll(gpa: std.mem.Allocator) !*xlsx.Workbook {
             first_names[(voter * 5 + 3) % first_names.len],
             last_names[(voter * 3 + voter / 7) % last_names.len],
         });
-        try votes.set(row, 0, text(unit));
+        try votes.set(row, 0, text(seat));
         try votes.set(row, 1, text(name));
         try votes.set(row, 2, text(roles[(voter * 3 + 1) % roles.len]));
         try votes.set(row, 3, text(options[choice(voter)]));

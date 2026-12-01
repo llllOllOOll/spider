@@ -1931,9 +1931,8 @@ test "row heights, with and without cells in the row" {
     try testing.expect(std.mem.indexOf(u8, recorder.part("xl/worksheets/sheet1.xml").?, "<dimension ref=\"A1:B6\"/>") != null);
 }
 
-// The tests below each cover one way real spreadsheets were seen to
-// behave (a register of people with phones and document numbers). The
-// data here is made up.
+// The tests below each cover one thing spreadsheets hold in practice. The
+// data is made up.
 
 /// Writes a one-sheet workbook and returns the recorder holding its parts.
 fn record(wb: *Workbook) !Recorder {
@@ -1943,7 +1942,7 @@ fn record(wb: *Workbook) !Recorder {
     return recorder;
 }
 
-test "real data: text with spaces at the edges and doubled inside is kept as typed" {
+test "in practice: text with spaces at the edges and doubled inside is kept as typed" {
     const wb = try Workbook.init(testing.allocator);
     defer wb.deinit();
     const sheet = try wb.addSheet("S");
@@ -1955,80 +1954,80 @@ test "real data: text with spaces at the edges and doubled inside is kept as typ
         "<si><t>Rose  Garden  Road</t></si>") != null);
 }
 
-test "real data: several lines in one cell" {
+test "in practice: several lines in one cell" {
     const wb = try Workbook.init(testing.allocator);
     defer wb.deinit();
     const sheet = try wb.addSheet("S");
-    try sheet.setStyled(0, 0, .{ .text = "(11) 91234-5678\n(11) 3456-7890" }, .{ .wrap = true });
+    try sheet.setStyled(0, 0, .{ .text = "555-0100\n555-0101" }, .{ .wrap = true });
     try sheet.set(0, 1, .{ .text = "ends with a break\n" });
     var recorder = try record(wb);
     defer recorder.deinit();
-    try testing.expect(std.mem.indexOf(u8, recorder.part("xl/sharedStrings.xml").?, "<si><t>(11) 91234-5678\n(11) 3456-7890</t></si>" ++
+    try testing.expect(std.mem.indexOf(u8, recorder.part("xl/sharedStrings.xml").?, "<si><t>555-0100\n555-0101</t></si>" ++
         "<si><t xml:space=\"preserve\">ends with a break\n</t></si>") != null);
     try testing.expect(std.mem.indexOf(u8, recorder.part("xl/styles.xml").?, "<alignment wrapText=\"1\"/>") != null);
 }
 
-test "real data: document numbers of 11 and 14 digits stored as numbers, shown zero-padded" {
+test "in practice: codes of 11 and 14 digits stored as numbers, shown zero-padded" {
     const wb = try Workbook.init(testing.allocator);
     defer wb.deinit();
     const sheet = try wb.addSheet("S");
-    const cpf: Style = .{ .number_format = .{ .custom = "00000000000" } };
-    const cnpj: Style = .{ .number_format = .{ .custom = "00000000000000" } };
-    try sheet.setStyled(0, 0, .int(12345678901), cpf);
-    try sheet.setStyled(1, 0, .int(1234567890), cpf); // shown as 01234567890
-    try sheet.setStyled(2, 0, .int(12345678000199), cnpj);
-    try sheet.setStyled(3, 0, .int(99999999999999), cnpj);
+    const short_code: Style = .{ .number_format = .{ .custom = "00000000000" } };
+    const long_code: Style = .{ .number_format = .{ .custom = "00000000000000" } };
+    try sheet.setStyled(0, 0, .int(12345678901), short_code);
+    try sheet.setStyled(1, 0, .int(1234567890), short_code); // shown as 01234567890
+    try sheet.setStyled(2, 0, .int(12345678901234), long_code);
+    try sheet.setStyled(3, 0, .int(99999999999999), long_code);
     var recorder = try record(wb);
     defer recorder.deinit();
     // Every digit survives: 14 digits are well inside a double's 15.
     try testing.expectEqualStrings("<row r=\"1\"><c r=\"A1\" s=\"1\"><v>12345678901</v></c></row>" ++
         "<row r=\"2\"><c r=\"A2\" s=\"1\"><v>1234567890</v></c></row>" ++
-        "<row r=\"3\"><c r=\"A3\" s=\"2\"><v>12345678000199</v></c></row>" ++
+        "<row r=\"3\"><c r=\"A3\" s=\"2\"><v>12345678901234</v></c></row>" ++
         "<row r=\"4\"><c r=\"A4\" s=\"2\"><v>99999999999999</v></c></row>", sheetData(&recorder, "xl/worksheets/sheet1.xml"));
     const styles_xml = recorder.part("xl/styles.xml").?;
     try testing.expect(std.mem.indexOf(u8, styles_xml, "<numFmt numFmtId=\"164\" formatCode=\"00000000000\"/>" ++
         "<numFmt numFmtId=\"165\" formatCode=\"00000000000000\"/>") != null);
 }
 
-test "real data: digits typed as text stay text, leading zeros included" {
+test "in practice: digits typed as text stay text, leading zeros included" {
     const wb = try Workbook.init(testing.allocator);
     defer wb.deinit();
     const sheet = try wb.addSheet("S");
-    try sheet.setRow(0, 0, &.{ .{ .text = "07" }, .{ .text = "45" }, .{ .text = "123.456.789-09" }, .{ .text = "12.345.678/0001-99" }, .{ .text = "(11) 91234-5678" } }, .{});
+    try sheet.setRow(0, 0, &.{ .{ .text = "07" }, .{ .text = "45" }, .{ .text = "12-345-67" }, .{ .text = "12.345/67" }, .{ .text = "555-0100" } }, .{});
     var recorder = try record(wb);
     defer recorder.deinit();
     const data = sheetData(&recorder, "xl/worksheets/sheet1.xml");
     try testing.expectEqual(@as(usize, 5), std.mem.count(u8, data, " t=\"s\">"));
     try testing.expect(std.mem.indexOf(u8, recorder.part("xl/sharedStrings.xml").?, "<si><t>07</t></si><si><t>45</t></si>" ++
-        "<si><t>123.456.789-09</t></si><si><t>12.345.678/0001-99</t></si><si><t>(11) 91234-5678</t></si>") != null);
+        "<si><t>12-345-67</t></si><si><t>12.345/67</t></si><si><t>555-0100</t></si>") != null);
 }
 
-test "real data: accents, a non-breaking space and markup characters" {
+test "in practice: accents, a non-breaking space and markup characters" {
     const wb = try Workbook.init(testing.allocator);
     defer wb.deinit();
     const sheet = try wb.addSheet("S");
-    try sheet.setRow(0, 0, &.{ .{ .text = "JOHN CAFÉ" }, .{ .text = "Lot\u{00A0}12" }, .{ .text = "Example & Test <matrix>" } }, .{});
+    try sheet.setRow(0, 0, &.{ .{ .text = "JOHN CAFÉ" }, .{ .text = "Box\u{00A0}12" }, .{ .text = "Example & Test <matrix>" } }, .{});
     var recorder = try record(wb);
     defer recorder.deinit();
     try testing.expect(std.mem.indexOf(u8, recorder.part("xl/sharedStrings.xml").?, "<si><t>JOHN CAFÉ</t></si>" ++
-        "<si><t>Lot\u{00A0}12</t></si>" ++
+        "<si><t>Box\u{00A0}12</t></si>" ++
         "<si><t>Example &amp; Test &lt;matrix&gt;</t></si>") != null);
 }
 
-test "real data: the same text in many cells is stored once" {
+test "in practice: the same text in many cells is stored once" {
     const wb = try Workbook.init(testing.allocator);
     defer wb.deinit();
     const sheet = try wb.addSheet("S");
     for (0..600) |row| {
-        try sheet.set(@intCast(row), 0, .{ .text = if (row % 3 == 0) "Tenant" else "Owner" });
+        try sheet.set(@intCast(row), 0, .{ .text = if (row % 3 == 0) "Reader" else "Editor" });
     }
     var recorder = try record(wb);
     defer recorder.deinit();
     try testing.expect(std.mem.indexOf(u8, recorder.part("xl/sharedStrings.xml").?, " count=\"600\" uniqueCount=\"2\">" ++
-        "<si><t>Tenant</t></si><si><t>Owner</t></si></sst>") != null);
+        "<si><t>Reader</t></si><si><t>Editor</t></si></sst>") != null);
 }
 
-test "real data: empty cells in the middle of a row keep their borders" {
+test "in practice: empty cells in the middle of a row keep their borders" {
     const wb = try Workbook.init(testing.allocator);
     defer wb.deinit();
     const sheet = try wb.addSheet("S");
@@ -2040,13 +2039,13 @@ test "real data: empty cells in the middle of a row keep their borders" {
         "<c r=\"C1\" s=\"1\" t=\"s\"><v>1</v></c><c r=\"D1\" s=\"1\"/><c r=\"E1\" s=\"1\"/><c r=\"F1\" s=\"1\"><v>7</v></c></row>", sheetData(&recorder, "xl/worksheets/sheet1.xml"));
 }
 
-test "real data: a title above the header, the filter starting on the third row, rows skipped" {
+test "in practice: a title above the header, the filter starting on the third row, rows skipped" {
     const wb = try Workbook.init(testing.allocator);
     defer wb.deinit();
     const sheet = try wb.addSheet("S");
     try sheet.setStyled(1, 0, .{ .text = "Register" }, .{ .bold = true, .h_align = .center });
     try sheet.mergeCells(.{ .first_row = 1, .first_col = 0, .last_row = 1, .last_col = 2 });
-    try sheet.setRow(2, 0, &.{ .{ .text = "Block" }, .{ .text = "Lot" }, .{ .text = "Name" } }, .{ .bold = true });
+    try sheet.setRow(2, 0, &.{ .{ .text = "Shelf" }, .{ .text = "Box" }, .{ .text = "Name" } }, .{ .bold = true });
     try sheet.setRow(3, 0, &.{ .{ .text = "A" }, .int(1), .{ .text = "Taylor" } }, .{});
     // Rows 5 to 9 do not exist in the file; a note sits further down.
     try sheet.set(9, 0, .{ .text = "Obs." });
@@ -2062,7 +2061,7 @@ test "real data: a title above the header, the filter starting on the third row,
     try testing.expect(std.mem.indexOf(u8, recorder.part("xl/workbook.xml").?, "'S'!$A$3:$C$4</definedName>") != null);
 }
 
-test "real data: a sheet of many differently styled cells shares a handful of records" {
+test "in practice: a sheet of many differently styled cells shares a handful of records" {
     const wb = try Workbook.init(testing.allocator);
     defer wb.deinit();
     const sheet = try wb.addSheet("S");

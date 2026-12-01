@@ -782,9 +782,9 @@ test "R2 objectKey" {
         .bucket = "bucket",
     });
     defer r2.deinit();
-    const key = try r2.objectKey(allocator, "tenant-123", "boletos", "jan.pdf");
+    const key = try r2.objectKey(allocator, "tenant-123", "reports", "jan.pdf");
     defer allocator.free(key);
-    try std.testing.expectEqualStrings("tenant-123/boletos/jan.pdf", key);
+    try std.testing.expectEqualStrings("tenant-123/reports/jan.pdf", key);
 }
 
 test "R2 publicUrl: a key with spaces, accents or marks is one valid address" {

@@ -65,7 +65,7 @@ pub const JwksConfig = struct {
     /// JSON body (`{"error":"unauthorized","message":...}`), never a
     /// redirect.
     api_mode: bool = false,
-    /// Cookie holding the org the user picked (e.g. "orbitx_condo"). When
+    /// Cookie holding the org the user picked (e.g. "active_org"). When
     /// present and naming an org the user belongs to, its value becomes
     /// `c.activeOrgId()`, so `org_roles` checks only count roles held in that
     /// org. A cookie for any other org is ignored (same as no cookie).
@@ -704,7 +704,7 @@ test "applyClaims: Keycloak token (default config) gives the same _auth_* params
     var c = testCtx(arena.allocator());
     try testClaims(&c, test_cfg,
         \\{"sub":"u1","realm_access":{"roles":["staff","offline_access"]},
-        \\ "organizations":{"c1":{"name":"Tower A","roles":["admin","sindico"]},"c2":{"name":"Tower B","roles":"resident"}}}
+        \\ "organizations":{"c1":{"name":"Library A","roles":["admin","editor"]},"c2":{"name":"Library B","roles":"reader"}}}
     );
     const p = c.params;
     try std.testing.expectEqualStrings("2", p.get("_auth_roles_count").?);
@@ -712,11 +712,11 @@ test "applyClaims: Keycloak token (default config) gives the same _auth_* params
     try std.testing.expectEqualStrings("offline_access", p.get("_auth_role_1").?);
     try std.testing.expectEqualStrings("3", p.get("_auth_orgs_count").?);
     try std.testing.expectEqualStrings("c1", p.get("_auth_org_0_id").?);
-    try std.testing.expectEqualStrings("Tower A", p.get("_auth_org_0_name").?);
+    try std.testing.expectEqualStrings("Library A", p.get("_auth_org_0_name").?);
     try std.testing.expectEqualStrings("admin", p.get("_auth_org_0_role").?);
-    try std.testing.expectEqualStrings("sindico", p.get("_auth_org_1_role").?);
+    try std.testing.expectEqualStrings("editor", p.get("_auth_org_1_role").?);
     try std.testing.expectEqualStrings("c2", p.get("_auth_org_2_id").?);
-    try std.testing.expectEqualStrings("resident", p.get("_auth_org_2_role").?);
+    try std.testing.expectEqualStrings("reader", p.get("_auth_org_2_role").?);
 }
 
 test "applyClaims: an empty organizations claim still sets the count to 0; no claims set nothing" {

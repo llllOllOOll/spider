@@ -162,7 +162,7 @@ A style is a plain value: build one, copy it, change a field.
   in a workbook whose default is Times New Roman 10 than in one that keeps
   Calibri 11. When copying the layout of an existing file, set the same
   default font.
-- **Document numbers and zeros on the left**: write the number with a
+- **Codes with zeros on the left**: write the number with a
   custom format such as `"00000000000"`, or write it as text.
 - **Only what is used is written**: styles and texts that no cell ends up
   using are left out.
@@ -225,8 +225,8 @@ What to know:
   with a time format is a `.time`. Elapsed-time formats (`[h]:mm`) stay
   numbers, in days.
 - **`cell.format`** is the number format code (`"General"`, `"0.00"`,
-  `"dd/mm/yyyy"`, `"00000000000"`). A document number stored as
-  `1234567890` with the format `"00000000000"` is the document
+  `"dd/mm/yyyy"`, `"00000000000"`). A code stored as
+  `1234567890` with the format `"00000000000"` is the code
   `01234567890`: pad it yourself. The same column often mixes numbers and
   text typed by hand; expect both.
 - **Formulas are never evaluated.** A formula cell gives the value its

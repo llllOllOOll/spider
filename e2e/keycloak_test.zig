@@ -109,7 +109,7 @@ fn makeJwtWithHeader(alc: std.mem.Allocator, header: []const u8, exp: i64, claim
 
 const far_future: i64 = 4102444800; // 2100-01-01
 
-const orgs_claim = ",\"organizations\":{\"orgA\":{\"name\":\"A\",\"roles\":[\"admin\"]},\"orgB\":{\"name\":\"B\",\"roles\":[\"resident\"]}}";
+const orgs_claim = ",\"organizations\":{\"orgA\":{\"name\":\"A\",\"roles\":[\"admin\"]},\"orgB\":{\"name\":\"B\",\"roles\":[\"reader\"]}}";
 
 // ── fake Keycloak ───────────────────────────────────────────────────────
 
@@ -530,7 +530,7 @@ test "jwks + active_org_cookie: org_roles only count in the selected org" {
 test "jwks + active_org_cookie: stale cookie for a left org does not lock the user out" {
     var e = try Env.init();
     defer e.deinit();
-    // Member of orgB only (resident). Cookie still says orgA (left it).
+    // Member of orgB only (reader). Cookie still says orgA (left it).
     const only_b = ",\"organizations\":{\"orgB\":{\"name\":\"B\",\"roles\":[\"admin\"]}}";
     const jwt = try makeJwt(e.alc(), far_future, only_b);
     const stale = try std.fmt.allocPrint(e.alc(), "Cookie: __session={s}; active_org=orgA", .{jwt});

@@ -75,12 +75,12 @@ fn pathAllowed(paths: []const []const u8, target: []const u8) bool {
 }
 
 test "pathAllowed: exact, or prefix with a trailing *" {
-    const paths = [_][]const u8{ "/keepalive", "/api/access/intelbras*" };
+    const paths = [_][]const u8{ "/keepalive", "/api/hooks/stock*" };
     try std.testing.expect(pathAllowed(&paths, "/keepalive"));
     try std.testing.expect(!pathAllowed(&paths, "/keepalive?x=1")); // exact means exact
-    try std.testing.expect(pathAllowed(&paths, "/api/access/intelbras/auth"));
-    try std.testing.expect(pathAllowed(&paths, "/api/access/intelbras"));
-    try std.testing.expect(!pathAllowed(&paths, "/api/access/other"));
+    try std.testing.expect(pathAllowed(&paths, "/api/hooks/stock/auth"));
+    try std.testing.expect(pathAllowed(&paths, "/api/hooks/stock"));
+    try std.testing.expect(!pathAllowed(&paths, "/api/hooks/other"));
 }
 
 test "isHttps: the protocol the client used, as proxies write it" {

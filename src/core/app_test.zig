@@ -440,7 +440,7 @@ test "writeRoutes: sorted table with access and flags; duplicates counted" {
     var s = Server(NoDeco).init();
     defer s.deinit();
     _ = s
-        .get("/b", featOk, .{ .org_roles = &.{ "admin", "sindico" } })
+        .get("/b", featOk, .{ .org_roles = &.{ "admin", "editor" } })
         .get("/a", featOk, .{ .public = true, .quiet_log = true, .allow_http = true })
         .post("/a", featOk, .{})
         .get("/c/:id", featOk, .{ .roles = &.{"staff"} })

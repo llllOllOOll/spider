@@ -658,7 +658,7 @@ in transaction mode without `max_prepared_statements`, set
   htmx from 52 KB to 17 KB.
 - **Every build of a Spider app prunes its `.zig-cache`.** Zig never
   removes old outputs: each build left a new copy of the app's binary
-  (hundreds of MB in Debug), and one app's cache reached 25 GB in a day.
+  (hundreds of MB in Debug), and nothing removed the old ones.
   The first `testManifest()` step of a build now keeps the two newest
   copies of each binary (outputs younger than two minutes are never
   touched) and clears old `tmp/` leftovers, in `.zig-cache` and in the
@@ -1510,7 +1510,7 @@ app may notice" lists the differences in behaviour.
   had closed.** Servers close idle keep-alive connections without a word
   (Cloudflare R2 within minutes); the next request went out on the dead
   socket and failed at once with `error.HttpConnectionClosing`, once per
-  dead connection in the pool. Seen in production as R2 reads failing after
+  dead connection in the pool. It showed as R2 reads failing after
   a quiet period, and in bursts when a page asked for several objects.
   Now: a GET, HEAD, PUT, DELETE, OPTIONS or TRACE that fails on a pooled
   connection before any response arrives is sent again on a new connection
@@ -1669,8 +1669,8 @@ app may notice" lists the differences in behaviour.
   escape is kept as typed). `c.query(name)` is unchanged and still returns the
   raw value, as documented, so apps that decode it themselves are not
   decoded twice. Use `queryDecoded` for text a user typed: with `query`, a
-  search for "Zoë Smith" arrived as "Zo%C3%AB+Smith" (an app matched the
-  "20" of "%20" against the digits of a document number).
+  search for "Zoë Smith" arrived as "Zo%C3%AB+Smith" (and the
+  "20" of "%20" matches any search for digits).
 
 ### Fixed
 

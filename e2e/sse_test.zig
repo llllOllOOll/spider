@@ -37,7 +37,7 @@ fn push(c: *spider.Ctx) !spider.Response {
 /// One connection, several channels — what an app does instead of opening
 /// one EventSource per channel.
 fn multi(sse: *spider.Sse) !void {
-    try sse.subscribeWithReplay(&.{ "room:m-condo", "room:m-user", "room:m-gate" });
+    try sse.subscribeWithReplay(&.{ "room:m-team", "room:m-user", "room:m-door" });
     sse.wait();
 }
 
@@ -209,7 +209,7 @@ test "sse: 20 simultaneous clients on one channel all receive an event" {
     try fanOut(20, "twenty");
 }
 
-test "sse: 60 simultaneous clients (30 tabs x condo+user) all receive an event" {
+test "sse: 60 simultaneous clients (30 tabs x team+user) all receive an event" {
     try fanOut(60, "sixty");
 }
 
@@ -273,7 +273,7 @@ test "sse: ONE connection subscribed to three channels receives events from all 
     defer c.close(io);
 
     try emitNamed(io, arena.allocator(), "not-mine", "");
-    for ([_][]const u8{ "m-condo", "m-user", "m-gate" }) |room| {
+    for ([_][]const u8{ "m-team", "m-user", "m-door" }) |room| {
         try emitNamed(io, arena.allocator(), room, "");
         var buf: [64]u8 = undefined;
         try c.expectContains(try std.fmt.bufPrint(&buf, "\"room\":\"{s}\"", .{room}));

@@ -28,14 +28,14 @@ const results_csv =
     \\"No, maybe",4,25%,2026-10-07 13:01:01
     \\Total,16,TRUE,=1+1
     \\"He said ""hi""",1234.50,  padded  ,a<b&c>d
-    \\1900-03-01,-0.5,+55 11 99999-0000,@handle
+    \\1900-03-01,-0.5,+1 555 555-0100,@handle
     \\
 ;
 
 const votes_csv =
-    \\Unit,Option
+    \\Seat,Option
     \\101,Yes
-    \\Block A — 12,No
+    \\Room A — 12,No
     \\
 ;
 
@@ -46,7 +46,7 @@ const results_read =
     \\2: 'No, maybe' 4 0.25 2026-10-07T13:01:01
     \\3: 'Total' =SUM(B2:B3) true '=1+1'
     \\4: 'He said "hi"' 1234.5 '  padded  ' 'a<b&c>d'
-    \\5: 1900-03-01T00:00:00 -0.5 '+55 11 99999-0000' '@handle'
+    \\5: 1900-03-01T00:00:00 -0.5 '+1 555 555-0100' '@handle'
     \\
 ;
 
@@ -134,15 +134,15 @@ fn buildSample(gpa: std.mem.Allocator) !*xlsx.Workbook {
     try results.set(4, 3, .{ .text = "a<b&c>d" });
     try results.setStyled(5, 0, .{ .date = .{ .year = 1900, .month = 3, .day = 1 } }, iso_date);
     try results.set(5, 1, .{ .number = -0.5 });
-    try results.set(5, 2, .{ .text = "+55 11 99999-0000" });
+    try results.set(5, 2, .{ .text = "+1 555 555-0100" });
     try results.set(5, 3, .{ .text = "@handle" });
     try results.freeze(1, 0);
     try results.setAutoFilter(.{ .first_row = 0, .first_col = 0, .last_row = 2, .last_col = 3 });
 
     const votes = try wb.addSheet("Votes");
-    try votes.setRow(0, 0, &.{ .{ .text = "Unit" }, .{ .text = "Option" } }, header);
+    try votes.setRow(0, 0, &.{ .{ .text = "Seat" }, .{ .text = "Option" } }, header);
     try votes.setRow(1, 0, &.{ .{ .text = "101" }, .{ .text = "Yes" } }, .{});
-    try votes.setRow(2, 0, &.{ .{ .text = "Block A — 12" }, .{ .text = "No" } }, .{});
+    try votes.setRow(2, 0, &.{ .{ .text = "Room A — 12" }, .{ .text = "No" } }, .{});
     try votes.freeze(1, 1);
     return wb;
 }
