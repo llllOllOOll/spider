@@ -19,7 +19,7 @@ const big = struct {
 test "migrations: a long list of embedded files passes the compile-time checks" {
     var s = spider.Server(struct {}).init();
     defer s.deinit();
-    _ = s.mountModules(.{big}).migrations(large.all);
+    _ = s.mount(.{big}).migrations(large.all);
     try std.testing.expectEqual(@as(usize, 400), large.all.len);
     try std.testing.expect(std.mem.startsWith(u8, spider.migration.upSection(large.all[399].sql), "ALTER TABLE table_399 "));
 }

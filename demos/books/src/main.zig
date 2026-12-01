@@ -28,11 +28,11 @@ pub fn serve(allocator: std.mem.Allocator, io: std.Io) !void {
     defer server.deinit();
 
     // Routes live with their feature (src/features/<name>/routes.zig);
-    // mountFeatures registers every feature listed in src/features/mod.zig.
+    // mount(features) registers every feature listed in src/features/mod.zig.
     // `spider routes` prints what got registered.
     server
         .use(spider.logger)
-        .mountFeatures(features)
+        .mount(features)
         // A full-page 404 (unknown route, a book that does not exist,
         // /books/banana) renders src/shared/templates/not_found.html.
         .onError(spider.errorHandler(.{

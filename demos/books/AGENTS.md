@@ -32,7 +32,7 @@ The `spider` CLI must be on PATH. First build fetches dependencies (network).
 
 ```
 src/main.zig              entry point: main() (db init) and serve() (middleware,
-                          mountFeatures, onError, listen())
+                          mount(features), onError, listen())
 src/app_test.zig          tests that send requests to the running app
                           (spider.testing.start(run); run() calls main.serve)
 src/features/<name>/      one folder per feature:
@@ -84,7 +84,7 @@ auth. Fix the code, not the check — and don't delete that test.
   }
   ```
 
-  `server.mountFeatures(features)` in `src/main.zig` mounts, for every feature
+  `server.mount(features)` in `src/main.zig` mounts, for every feature
   in `src/features/mod.zig`, each `pub fn` of its `routes.zig` that takes no
   parameters and returns `spider.Group`. `spider g feature` writes all of this.
 - The third argument is the route's config, checked at compile time:
@@ -156,7 +156,7 @@ auth. Fix the code, not the check — and don't delete that test.
 - Per-request memory: `c.arena` — no manual frees in handlers.
 - Background work: `pub const jobs = .{ spider.every(60_000, tick) };` in a
   feature's `mod.zig` (`fn tick(hub: *spider.Hub) void`); one-time startup:
-  `pub fn boot(b: spider.Boot) !void`. Both are picked up by mountFeatures.
+  `pub fn boot(b: spider.Boot) !void`. Both are picked up by mount(features).
 - Adding a feature by hand: create `src/features/<name>/` with `routes.zig`
   and a `mod.zig` that has `pub const routes = @import("routes.zig");`, then
   add it to `src/features/mod.zig`. Nothing to change in `src/main.zig`.

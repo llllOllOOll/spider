@@ -281,7 +281,7 @@ test "loose-type decoration handler (buildWrapper) is unaffected by the extracto
     try std.testing.expectEqualStrings("hi-deco", resp.body.?);
 }
 
-// ── mountFeatures / mountFeature ─────────────────────────────────────────
+// ── mount ─────────────────────────────────────────
 
 const Group = @import("../routing/group.zig").Group;
 const Hub = @import("../ws/hub.zig").Hub;
@@ -322,10 +322,10 @@ const feats = struct {
     pub const constant = 42; // not a namespace: skipped
 };
 
-test "mountFeatures: mounts routes.*() groups, registers jobs and boot hooks" {
+test "mount: a list of features brings their routes, jobs and boot hooks" {
     var s = Server(NoDeco).init();
     defer s.deinit();
-    _ = s.mountFeatures(feats);
+    _ = s.mount(feats);
 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -341,13 +341,99 @@ test "mountFeatures: mounts routes.*() groups, registers jobs and boot hooks" {
     try std.testing.expect(feat_booted);
 }
 
-test "mountFeature: one feature at a time" {
+test "mount: one feature, with its routes, jobs and boot hook" {
     var s = Server(NoDeco).init();
     defer s.deinit();
-    _ = s.mountFeature(feats.beta).mountFeature(feats.alpha);
+    _ = s.mount(feats.beta).mount(feats.alpha);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     try std.testing.expect((try s.router.match(.GET, "/alpha", arena.allocator())) != null);
+    try std.testing.expectEqual(@as(usize, 1), s.interval_threads.items.len);
+    try std.testing.expectEqual(@as(usize, 1), s.boot_hooks.items.len);
+}
+
+// Features named as the parts of a feature: still a list of features.
+const oddly_named = struct {
+    pub const routes = struct {
+        pub const routes = struct {
+            pub fn build() Group {
+                return grouped("/routes");
+            }
+        };
+    };
+    pub const jobs = struct {
+        pub const routes = struct {
+            pub fn build() Group {
+                return grouped("/jobs");
+            }
+        };
+    };
+    pub const boot = struct {
+        pub const routes = struct {
+            pub fn build() Group {
+                return grouped("/boot");
+            }
+        };
+    };
+};
+
+fn grouped(prefix: []const u8) Group {
+    var g = Group.init(prefix);
+    _ = g.get("", featOk, .{});
+    return g;
+}
+
+test "mount: features named routes, jobs and boot are features of the list" {
+    var s = Server(NoDeco).init();
+    defer s.deinit();
+    _ = s.mount(oddly_named);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "/routes", "/jobs", "/boot" }) |path| {
+        try std.testing.expect((try s.router.match(.GET, path, arena.allocator())) != null);
+    }
+}
+
+test "mount: a feature with only jobs, or only boot(), is a feature" {
+    const only_jobs = struct {
+        pub const jobs = .{app_mod.every(60_000, featTick)};
+    };
+    const only_boot = struct {
+        pub fn boot(_: app_mod.Boot) !void {}
+    };
+    var s = Server(NoDeco).init();
+    defer s.deinit();
+    _ = s.mount(only_jobs).mount(only_boot);
+    try std.testing.expectEqual(@as(usize, 1), s.interval_threads.items.len);
+    try std.testing.expectEqual(@as(usize, 1), s.boot_hooks.items.len);
+}
+
+test "mount: a namespace with nothing in it mounts nothing" {
+    var s = Server(NoDeco).init();
+    defer s.deinit();
+    _ = s.mount(struct {}).mount(.{});
+    try std.testing.expectEqual(@as(usize, 0), s.boot_hooks.items.len);
+}
+
+test "mount: a tuple takes features, lists of features and groups together" {
+    var s = Server(NoDeco).init();
+    defer s.deinit();
+    _ = s.mount(.{ feats, oddly_named.jobs, grouped("/group") });
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "/alpha", "/jobs", "/group" }) |path| {
+        try std.testing.expect((try s.router.match(.GET, path, arena.allocator())) != null);
+    }
+}
+
+test "mountFeatures and mountFeature, the former names, mount the same" {
+    var s = Server(NoDeco).init();
+    defer s.deinit();
+    _ = s.mountFeatures(feats).mountFeature(oddly_named.jobs);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expect((try s.router.match(.GET, "/alpha", arena.allocator())) != null);
+    try std.testing.expect((try s.router.match(.GET, "/jobs", arena.allocator())) != null);
 }
 
 test "writeRoutes: sorted table with access and flags; duplicates counted" {
@@ -375,7 +461,7 @@ test "writeRoutes: sorted table with access and flags; duplicates counted" {
 test "writeRoutes: background jobs are listed, shortest interval first" {
     var s = Server(NoDeco).init();
     defer s.deinit();
-    _ = s.get("/a", featOk, .{}).sseInterval(60_000, featTick).mountFeature(feats.alpha).sseInterval(5000, featTick);
+    _ = s.get("/a", featOk, .{}).sseInterval(60_000, featTick).mount(feats.alpha).sseInterval(5000, featTick);
     var buf: [2048]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
     try s.writeRoutes(&w);

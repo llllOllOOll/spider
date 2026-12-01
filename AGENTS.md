@@ -110,7 +110,7 @@ other).
 ```
 src/spider.zig        public API (everything apps import) + test discovery block
 src/core/
-  app.zig             Server(T): routes, middleware, mountFeatures, mountModules
+  app.zig             Server(T): routes, middleware, mount (features, modules, groups)
                       (+ check, migrate), listen(),
                       accept loop, handleConnection (request lifecycle),
                       writeRoutes (SPIDER_ROUTES / `spider routes`)
@@ -196,12 +196,12 @@ Per-request memory: `c.arena` (reset between requests on the same connection).
 - Apps: each feature exposes `routes.build()` (+ any other zero-arg fn
   returning `spider.Group`), optional `pub const jobs = .{spider.every(..)}`
   and `pub fn boot(spider.Boot) !void`; `main.zig` calls
-  `server.mountFeatures(features)` (or `mountFeature(x)` one at a time;
-  `mount()` stays for groups that live elsewhere). Route matching doesn't
+  `server.mount(features)` (`mount` takes one feature, modules, a Group or
+  a tuple of them as well). Route matching doesn't
   depend on registration order.
 - Modules (RFC 0001, `docs/rfcs/0001-modules.md`): a namespace with
   `pub const spider_module = spider.module(.{ ... })`, mounted with
-  `server.mountModules(.{ ... })` (one call). The rules are functions that
+  `server.mount(.{ ... })` (every module in one call). The rules are functions that
   return the problem as text (`manifestProblem`, `planProblem`,
   `declProblem` in core/module.zig): test them there, at comptime, since a
   compile error cannot be tested. `listen()` runs the checks before binding

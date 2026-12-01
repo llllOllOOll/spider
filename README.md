@@ -238,7 +238,7 @@ myapp/
 ├── public/                 — favicon, images, js/, css/app.css (built by tailwindcss)
 ├── bin/                    — tailwindcss, icon plugins (spider install)
 └── src/
-    ├── main.zig            — server.use(spider.logger).mountFeatures(features).onError(...).listen(...)
+    ├── main.zig            — server.use(spider.logger).mount(features).onError(...).listen(...)
     ├── styles.css / ui.css — Tailwind entry; ui-* classes of the chosen UI kit
     ├── core/               — db/migrations/*.sql
     ├── shared/templates/   — layout.html, app.html, nav/side bars, toast
@@ -249,7 +249,7 @@ myapp/
 
 Each feature exposes `routes.build()` (and any other zero-argument function
 returning a `spider.Group`), optionally `pub const jobs = .{spider.every(ms, fn)}`
-and `pub fn boot(b: spider.Boot) !void`. `server.mountFeatures(features)` mounts
+and `pub fn boot(b: spider.Boot) !void`. `server.mount(features)` mounts
 them all; `spider routes` prints the result.
 
 ---
@@ -263,7 +263,7 @@ that runs before the server listens. A module that does not fit does not
 compile; one that is not ready keeps the server from starting.
 
 ```zig
-try server.mountModules(.{@import("spider_notify")}).mountFeatures(features).listen(.{});
+try server.mount(.{@import("spider_notify")}).mount(features).listen(.{});
 ```
 
 `spider migrate` applies the modules' migrations before the app's (see

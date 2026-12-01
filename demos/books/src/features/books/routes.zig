@@ -1,7 +1,7 @@
 const spider = @import("spider");
 const controller = @import("controller.zig");
 
-/// Mounted by `server.mountFeatures(features)` in src/main.zig. Every route
+/// Mounted by `server.mount(features)` in src/main.zig. Every route
 /// is public: the demo has no login.
 pub fn build() spider.Group {
     var g = spider.Group.init("");

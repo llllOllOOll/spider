@@ -1,18 +1,18 @@
 //! Wires a generated feature into src/main.zig.
 //!
 //! The feature's routes live in src/features/<name>/routes.zig. Apps whose
-//! main.zig calls `server.mountFeatures(features)` pick them up through
+//! main.zig calls `server.mount(features)` pick them up through
 //! src/features/mod.zig, so main.zig is left alone. Apps generated before
-//! that list routes in main.zig; there `.mountFeature(features.<name>)` is
+//! that list routes in main.zig; there `.mount(features.<name>)` is
 //! inserted before `.onError(`. Anything else is left to the developer.
 
 const std = @import("std");
 const fs_utils = @import("fs_utils.zig");
 
 pub const Plan = union(enum) {
-    /// main.zig calls mountFeatures(features): nothing to change.
+    /// main.zig mounts every feature: nothing to change.
     automatic,
-    /// Insert the mountFeature line at this offset (start of the .onError line).
+    /// Insert the mount line at this offset (start of the .onError line).
     insert_at: usize,
     /// No marker found: print what to add by hand.
     manual,
@@ -21,15 +21,25 @@ pub const Plan = union(enum) {
 const features_import = "const features = @import(\"features\");";
 const onerror_marker = "        .onError(";
 
+/// The call that mounts every feature, as `main_src` writes it:
+/// `.mount(features)`, or `.mountFeatures(features)` in an app generated
+/// before. null when there is none.
+pub fn featuresCall(main_src: []const u8) ?[]const u8 {
+    for ([_][]const u8{ ".mount(features)", ".mountFeatures(features)" }) |call| {
+        if (std.mem.indexOf(u8, main_src, call) != null) return call;
+    }
+    return null;
+}
+
 pub fn plan(main_src: []const u8) Plan {
-    if (std.mem.indexOf(u8, main_src, ".mountFeatures(features)") != null) return .automatic;
+    if (featuresCall(main_src) != null) return .automatic;
     if (std.mem.indexOf(u8, main_src, features_import) == null) return .manual;
     const pos = std.mem.indexOf(u8, main_src, onerror_marker) orelse return .manual;
     return .{ .insert_at = pos };
 }
 
 pub fn mountLine(allocator: std.mem.Allocator, feature: []const u8) ![]u8 {
-    return std.fmt.allocPrint(allocator, "        .mountFeature(features.{s})\n", .{feature});
+    return std.fmt.allocPrint(allocator, "        .mount(features.{s})\n", .{feature});
 }
 
 /// What happened, for the generator's output.
@@ -56,7 +66,13 @@ pub fn wireFeature(io: std.Io, allocator: std.mem.Allocator, root_dir: std.Io.Di
 
 const t = std.testing;
 
-test "plan: mountFeatures apps need no change" {
+test "plan: apps that mount every feature need no change" {
+    try t.expectEqual(Plan.automatic, plan(
+        \\const features = @import("features");
+        \\    server
+        \\        .mount(features)
+        \\        .onError(spider.errorHandler(.{}))
+    ));
     try t.expectEqual(Plan.automatic, plan(
         \\const features = @import("features");
         \\    server
@@ -65,7 +81,7 @@ test "plan: mountFeatures apps need no change" {
     ));
 }
 
-test "plan: older apps get mountFeature before .onError(" {
+test "plan: older apps get mount before .onError(" {
     const src =
         \\const features = @import("features");
         \\    server
@@ -77,7 +93,7 @@ test "plan: older apps get mountFeature before .onError(" {
     try t.expect(std.mem.startsWith(u8, src[p.insert_at..], "        .onError("));
     const line = try mountLine(t.allocator, "posts");
     defer t.allocator.free(line);
-    try t.expectEqualStrings("        .mountFeature(features.posts)\n", line);
+    try t.expectEqualStrings("        .mount(features.posts)\n", line);
 }
 
 test "plan: without the features import or .onError( it's manual" {

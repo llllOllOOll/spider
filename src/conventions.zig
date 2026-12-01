@@ -323,7 +323,7 @@ pub fn checkRoutesOutside(report: *Report, path: []const u8, text: []const u8) !
             const rest = std.mem.trimStart(u8, text[from..], " \t\r\n");
             if (!std.mem.startsWith(u8, rest, "\"/")) continue;
             if (isComment(text, at)) continue;
-            try report.add(.err, path, lineOf(text, at), "route-outside-routes", "route registered here, outside a feature's routes.zig", .{}, "move it to src/features/<feature>/routes.zig (a spider.Group returned by a pub fn): mountFeatures mounts it, and its access is declared next to it");
+            try report.add(.err, path, lineOf(text, at), "route-outside-routes", "route registered here, outside a feature's routes.zig", .{}, "move it to src/features/<feature>/routes.zig (a spider.Group returned by a pub fn): mount(features) mounts it, and its access is declared next to it");
         }
     }
 }
@@ -586,7 +586,7 @@ test "checkRoutesOutside: route registrations, not param/query lookups or commen
     try checkRoutesOutside(&r, "src/main.zig",
         \\    server
         \\        .get("/", home.index, .{})
-        \\        .mountFeatures(features);
+        \\        .mount(features);
         \\    const id = c.params.get("id");
         \\    // .post("/old", x, .{}) — commented out
     );
@@ -728,7 +728,7 @@ test "check: a whole tree (feature not registered, missing routes_test, auth)" {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     const files = [_][2][]const u8{
-        .{ "src/main.zig", "server.use(keycloak_auth.middleware()).mountFeatures(features);\n" },
+        .{ "src/main.zig", "server.use(keycloak_auth.middleware()).mount(features);\n" },
         .{ "src/styles.css", "@import \"./ui.css\";\n@plugin \"../bin/icons/heroicons.mjs\";\n" },
         .{ "src/ui.css", "/* spider-ui: daisyui */\n" },
         .{ "src/features/mod.zig", "pub const posts = @import(\"posts/mod.zig\");\n" },

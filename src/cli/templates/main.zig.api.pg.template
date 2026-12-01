@@ -66,11 +66,11 @@ pub fn serve(allocator: std.mem.Allocator, io: std.Io) !void {
     if (inspecting()) _ = server.migrations(migrations);
 
     // Routes live with their feature (src/features/<name>/routes.zig);
-    // mountFeatures registers every feature listed in src/features/mod.zig.
+    // mount(features) registers every feature listed in src/features/mod.zig.
     // `spider routes` prints what got registered.
     server
         .use(spider.logger)
-        .mountFeatures(features)
+        .mount(features)
         .onError(spider.errorHandler(.{ .always_json = true }))
         // Port and host come from spider.config.zig; the PORT variable
         // (the environment or .env) replaces the port.

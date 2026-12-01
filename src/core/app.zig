@@ -927,7 +927,7 @@ fn buildWsWrapper(comptime handler: fn (*Ws) anyerror!void) Handler {
 }
 
 /// Passed to a feature's or a module's `boot()` and to a module's
-/// `shutdown()` (see Server.mountFeatures and Server.mountModules).
+/// `shutdown()` (see Server.mount).
 pub const Boot = struct {
     /// Thread-safe, lives for the whole process.
     allocator: std.mem.Allocator,
@@ -1072,7 +1072,7 @@ test "every takes a job with or without the Io" {
 /// defer server.deinit();
 /// try server
 ///     .use(spider.logger)
-///     .mountFeatures(features)
+///     .mount(features)
 ///     .onError(onError)
 ///     .listen(.{});
 /// ```
@@ -1104,13 +1104,13 @@ pub fn Server(comptime T: type) type {
         interval_threads: std.ArrayListUnmanaged(IntervalEntry) = .empty,
         /// Features' boot() hooks, run by listen() before the first accept.
         boot_hooks: std.ArrayListUnmanaged(BootFn) = .empty,
-        /// Mounted modules, in the order they start (see mountModules).
+        /// Mounted modules, in the order they start (see mount).
         module_entries: std.ArrayListUnmanaged(module_mod.Entry) = .empty,
         /// Modules' boot() hooks, run before the features'.
         module_boot_hooks: std.ArrayListUnmanaged(BootFn) = .empty,
         /// Modules' shutdown() hooks, run by deinit() in reverse order.
         module_shutdown_hooks: std.ArrayListUnmanaged(ShutdownFn) = .empty,
-        /// How many times mountModules ran: more than once is refused by listen().
+        /// How many mount() calls had modules: more than one is refused by listen().
         module_mounts: u8 = 0,
         /// The app's own migrations (see migrations()), after the modules'.
         app_migrations: []const migration_mod.Migration = &.{},
@@ -1575,51 +1575,33 @@ pub fn Server(comptime T: type) type {
             return self;
         }
 
-        /// Registers every feature of an app's `features` module: for each
-        /// `pub const <name>` that is a namespace, see mountFeature().
-        /// Features are visited in declaration order; route matching doesn't
-        /// depend on registration order. A namespace that declares
-        /// `spider_module` is a module: it is skipped here and mounted with
-        /// mountModules().
+        /// Deprecated: `mount(features)` does this. Registers every feature of
+        /// a `features` namespace, and leaves its modules out.
         pub fn mountFeatures(self: *Self, comptime features: type) *Self {
-            inline for (@typeInfo(features).@"struct".decl_names) |name| {
-                const F = @field(features, name);
-                if (@TypeOf(F) == type and @typeInfo(F) == .@"struct" and !@hasDecl(F, "spider_module")) _ = self.mountFeature(F);
-            }
+            return self.mountFeatureList(features);
+        }
+
+        fn mountFeatureList(self: *Self, comptime features: type) *Self {
+            inline for (comptime featuresIn(features)) |F| _ = self.mountOneFeature(F);
             return self;
         }
 
-        /// Mounts modules: namespaces that declare
-        /// `pub const spider_module = spider.module(.{ ... })` (see
-        /// `spider.module`). At compile time it checks every manifest, the
-        /// exact signatures of `check`, `boot`, `shutdown`, `routes` and
-        /// `jobs` (a route builder with parameters is an error, not skipped),
-        /// that each name is mounted once and that every module a module
-        /// `requires` is in the same call, without cycles. It fails the build
-        /// with a message naming the module otherwise.
-        ///
-        /// Modules start in dependency order (ties keep the order given),
-        /// before the features: listen() runs every module's checks, then
-        /// the modules' `boot()`, then the features'. deinit() runs the
-        /// modules' `shutdown()` in reverse order. Mount every module in one
-        /// call: listen() refuses a second one.
-        ///
-        /// ```zig
-        /// _ = server.mountModules(.{ notify, @import("spider_audit") })
-        ///     .mountFeatures(features);
-        /// ```
+        /// Deprecated: `mount(.{ notify, audit })` does this.
         pub fn mountModules(self: *Self, comptime modules: anytype) *Self {
-            const list = comptime moduleTypes(modules);
+            return self.mountModuleList(&comptime moduleTypes(modules));
+        }
+
+        fn mountModuleList(self: *Self, comptime list: []const type) *Self {
             const manifests = comptime blk: {
                 var ms: [list.len]module_mod.Manifest = undefined;
                 for (list, 0..) |M, i| ms[i] = module_mod.manifestOf(M);
                 break :blk ms;
             };
             comptime {
-                if (module_mod.planProblem(&manifests)) |p| @compileError("mountModules: " ++ p);
+                if (module_mod.planProblem(&manifests)) |p| @compileError("mount: " ++ p);
                 for (list, manifests) |M, m| {
                     if (module_mod.declProblem(M, Boot, Group, Job)) |p|
-                        @compileError(std.fmt.comptimePrint("mountModules: module \"{s}\": {s}", .{ m.name, p }));
+                        @compileError(std.fmt.comptimePrint("mount: module \"{s}\": {s}", .{ m.name, p }));
                 }
             }
             const start_order = comptime module_mod.order(&manifests) catch unreachable;
@@ -1635,7 +1617,7 @@ pub fn Server(comptime T: type) type {
                     inline for (@typeInfo(M.routes).@"struct".decl_names) |fname| {
                         const f = @field(M.routes, fname);
                         const FT = @TypeOf(f);
-                        if (comptime @typeInfo(FT) == .@"fn" and @typeInfo(FT).@"fn".return_type == Group) _ = self.mount(f());
+                        if (comptime @typeInfo(FT) == .@"fn" and @typeInfo(FT).@"fn".return_type == Group) _ = self.mountGroup(f());
                     }
                 }
                 if (@hasDecl(M, "jobs")) inline for (M.jobs) |job| self.addJob(job);
@@ -1681,7 +1663,7 @@ pub fn Server(comptime T: type) type {
         /// // build.zig
         /// exe.root_module.addImport("migrations", spider_build.addMigrations(b, spider_dep, "src/core/db/migrations"));
         /// // main.zig
-        /// _ = server.mountModules(.{notify}).migrations(@import("migrations").all);
+        /// _ = server.mount(.{notify}).migrations(@import("migrations").all);
         /// ```
         ///
         /// Fails the build when a name is not `NNNN_description`, when the
@@ -1708,7 +1690,7 @@ pub fn Server(comptime T: type) type {
         /// ```
         pub fn check(self: *Self, arena: std.mem.Allocator, io: Io) module_mod.Report {
             var report: module_mod.Report = .{ .arena = arena };
-            if (self.module_mounts > 1) report.add("spider", "mountModules ran {d} times: mount every module in one call, so their order and dependencies are checked together", .{self.module_mounts});
+            if (self.module_mounts > 1) report.add("spider", "modules were mounted in {d} calls: mount every module in one call, so their order and dependencies are checked together", .{self.module_mounts});
             module_mod.runChecks(&report, io, self.module_entries.items, migrationStatus());
             if (self.app_migrations.len > 0) {
                 report.app_migrations = true;
@@ -1801,24 +1783,17 @@ pub fn Server(comptime T: type) type {
             }
         }
 
-        /// Registers one feature namespace (usually its mod.zig):
-        ///   - `routes`: every `pub fn` with no parameters returning
-        ///     `spider.Group` is mounted (e.g. build(), buildWebhook()).
-        ///   - `jobs`: a tuple of `spider.every(ms, fn (*spider.Hub) void)`.
-        ///   - `boot`: `pub fn boot(b: spider.Boot) !void`, run by listen()
-        ///     before the first connection (not when only listing routes). A
-        ///     boot() that fails stops listen(), which returns its error.
-        /// Anything else in the namespace is ignored. `mount()` stays for
-        /// groups that live elsewhere.
+        /// Deprecated: `mount(features.home)` does this.
         pub fn mountFeature(self: *Self, comptime F: type) *Self {
+            return self.mountOneFeature(F);
+        }
+
+        fn mountOneFeature(self: *Self, comptime F: type) *Self {
             if (@hasDecl(F, "routes") and @TypeOf(F.routes) == type and @typeInfo(F.routes) == .@"struct") {
                 inline for (@typeInfo(F.routes).@"struct".decl_names) |fname| {
                     const f = @field(F.routes, fname);
                     const FT = @TypeOf(f);
-                    if (comptime @typeInfo(FT) == .@"fn") {
-                        const info = @typeInfo(FT).@"fn";
-                        if (comptime info.param_types.len == 0 and info.return_type == Group) _ = self.mount(f());
-                    }
+                    if (comptime isRouteBuilder(FT)) _ = self.mountGroup(f());
                 }
             }
             if (@hasDecl(F, "jobs")) {
@@ -1849,9 +1824,115 @@ pub fn Server(comptime T: type) type {
             }
         }
 
-        /// Registers the routes of a `spider.Group`. Features are mounted by
-        /// `mountFeatures`; this is for a group built elsewhere.
-        pub fn mount(self: *Self, child: Group) *Self {
+        /// Adds to the server what the app is made of. What `what` is
+        /// decides, when the app compiles, what happens:
+        ///
+        ///   - a namespace of features (`src/features/mod.zig`): every
+        ///     `pub const` in it that is a namespace is registered as a
+        ///     feature, in declaration order. Route matching does not depend
+        ///     on that order. A module in it is left out, so that it is
+        ///     mounted with the other modules.
+        ///   - one feature (`features.home`, usually its mod.zig): every
+        ///     `pub fn` of its `routes` namespace with no parameters that
+        ///     returns a `spider.Group` is mounted (`build()`,
+        ///     `buildWebhook()`); its `jobs`, a tuple of `spider.every(...)`,
+        ///     are scheduled; its `pub fn boot(b: spider.Boot) !void` is run
+        ///     by `listen()` before the first connection (not when only
+        ///     listing routes), and one that fails stops `listen()`, which
+        ///     returns its error. Anything else in it is ignored.
+        ///   - a module, a namespace that declares `spider_module` (see
+        ///     `spider.module`). The manifest, the exact signatures of
+        ///     `check`, `boot`, `shutdown`, `routes` and `jobs`, the unique
+        ///     names and the modules it `requires` are checked at compile
+        ///     time. Modules start in dependency order (ties keep the order
+        ///     given), before the features, and `deinit()` runs their
+        ///     `shutdown()` in reverse. Mount every module in one call, as a
+        ///     tuple: `listen()` refuses a second one.
+        ///   - a `spider.Group`: its routes are registered.
+        ///   - a tuple of any of these: the modules first, then the rest in
+        ///     the order given.
+        ///
+        /// ```zig
+        /// try server
+        ///     .mount(.{ notify, @import("spider_audit") })
+        ///     .mount(features)
+        ///     .listen(.{});
+        /// ```
+        ///
+        /// Fails the build when `what` is none of these.
+        pub fn mount(self: *Self, what: anytype) *Self {
+            const What = @TypeOf(what);
+            if (What == Group) return self.mountGroup(what);
+            if (What == type) return self.mountNamespace(what);
+            const info = @typeInfo(What);
+            if (info != .@"struct" or !info.@"struct".is_tuple)
+                @compileError("mount takes a namespace of features, a feature, a module, a spider.Group, or a tuple of them, not " ++ @typeName(What));
+
+            comptime var modules: []const type = &.{};
+            inline for (what) |item| {
+                if (comptime @TypeOf(item) == type and isModule(item)) modules = modules ++ .{item};
+            }
+            if (modules.len > 0) _ = self.mountModuleList(modules);
+
+            inline for (what) |item| {
+                if (@TypeOf(item) == type) {
+                    if (comptime !isModule(item)) _ = self.mountNamespace(item);
+                } else {
+                    _ = self.mount(item);
+                }
+            }
+            return self;
+        }
+
+        fn mountNamespace(self: *Self, comptime N: type) *Self {
+            if (@typeInfo(N) != .@"struct")
+                @compileError("mount takes a namespace, not the type " ++ @typeName(N));
+            if (comptime isModule(N)) return self.mountModuleList(&.{N});
+            if (comptime !isFeature(N)) return self.mountFeatureList(N);
+            inline for (comptime featuresIn(N)) |F| {
+                if (comptime hasRoutes(F))
+                    @compileError("mount: " ++ @typeName(N) ++ " holds the feature " ++ @typeName(F) ++ " and has routes, jobs or a boot() of its own: move them into a feature");
+            }
+            return self.mountOneFeature(N);
+        }
+
+        fn featuresIn(comptime N: type) []const type {
+            var found: []const type = &.{};
+            for (@typeInfo(N).@"struct".decl_names) |name| {
+                const F = @field(N, name);
+                if (@TypeOf(F) == type and @typeInfo(F) == .@"struct" and !isModule(F)) found = found ++ .{F};
+            }
+            return found;
+        }
+
+        fn isModule(comptime N: type) bool {
+            return @typeInfo(N) == .@"struct" and @hasDecl(N, "spider_module");
+        }
+
+        /// Whether a namespace is a feature, and not a list of features: the
+        /// features of a list may be named `routes`, `jobs` or `boot`.
+        fn isFeature(comptime N: type) bool {
+            if (hasRoutes(N)) return true;
+            if (@hasDecl(N, "jobs") and @TypeOf(N.jobs) != type) return true;
+            return @hasDecl(N, "boot") and @TypeOf(N.boot) != type;
+        }
+
+        fn hasRoutes(comptime N: type) bool {
+            if (!@hasDecl(N, "routes") or @TypeOf(N.routes) != type) return false;
+            if (@typeInfo(N.routes) != .@"struct") return false;
+            for (@typeInfo(N.routes).@"struct".decl_names) |name| {
+                if (isRouteBuilder(@TypeOf(@field(N.routes, name)))) return true;
+            }
+            return false;
+        }
+
+        fn isRouteBuilder(comptime F: type) bool {
+            if (@typeInfo(F) != .@"fn") return false;
+            const info = @typeInfo(F).@"fn";
+            return info.param_types.len == 0 and info.return_type == Group;
+        }
+
+        fn mountGroup(self: *Self, child: Group) *Self {
             const MountCtx = struct { s: *Self, use: []const MiddlewareFn };
             const mctx: MountCtx = .{ .s = self, .use = child.use_middlewares[0..child.use_count] };
             child.router.forEach(std.heap.page_allocator, mctx, struct {

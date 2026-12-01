@@ -3,7 +3,7 @@
 //!
 //! A module declares a manifest with `spider.module(.{ ... })` and may
 //! expose `check`, `boot`, `shutdown`, `jobs` and `routes`. The app mounts
-//! modules with `server.mountModules(.{ a, b })`, which checks, at compile
+//! modules with `server.mount(.{ a, b })`, which checks, at compile
 //! time, every manifest, every signature and the dependencies between
 //! modules, and computes the order they start in. Before `listen()` accepts
 //! a connection, Spider runs every module's checks (declared environment
@@ -11,7 +11,7 @@
 //! and refuses to start, listing every problem, when one fails.
 //!
 //! The rules live in functions that return the problem as text (or null),
-//! so they are unit-tested here; `module` and `mountModules` turn a problem
+//! so they are unit-tested here; `module` and `mount` turn a problem
 //! into a compile error.
 
 const std = @import("std");
@@ -189,7 +189,7 @@ pub fn planProblem(comptime ms: []const Manifest) ?[]const u8 {
         for (m.requires) |r| {
             for (ms) |other| {
                 if (std.mem.eql(u8, other.name, r)) break;
-            } else return fmt("module \"{s}\" requires \"{s}\", which is not mounted: add it to the same mountModules call", .{ m.name, r });
+            } else return fmt("module \"{s}\" requires \"{s}\", which is not mounted: add it to the same mount call", .{ m.name, r });
         }
     }
     _ = order(ms) catch {

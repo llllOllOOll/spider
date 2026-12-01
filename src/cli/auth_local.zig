@@ -3,6 +3,7 @@
 //! spider.password and a login is a spider.session cookie (a bearer token
 //! with --api).
 const std = @import("std");
+const routes_updater = @import("routes_updater.zig");
 const template_engine = @import("template_engine.zig");
 const fs_utils = @import("fs_utils.zig");
 const mod_updater = @import("mod_updater.zig");
@@ -108,7 +109,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, api: bool) !void {
     defer allocator.free(new_main);
     if (std.mem.eql(u8, new_main, main_src)) {
         std.debug.print(
-            \\  warning: src/main.zig was not changed (no `.mountFeatures(features)` line found).
+            \\  warning: src/main.zig was not changed (no `.mount(features)` line found).
             \\           Add `.use(spider.session.middleware())` before the routes yourself.
             \\
         , .{});
@@ -199,8 +200,8 @@ pub fn forDatabase(allocator: std.mem.Allocator, tmpl: []const u8, db: Db) ![]u8
 pub fn withSession(allocator: std.mem.Allocator, main_src: []const u8, api: bool) ![]u8 {
     if (std.mem.indexOf(u8, main_src, "spider.session.middleware()") != null) return allocator.dupe(u8, main_src);
 
-    const marker = ".mountFeatures(features)";
-    const pos = std.mem.indexOf(u8, main_src, marker) orelse return allocator.dupe(u8, main_src);
+    const call = routes_updater.featuresCall(main_src) orelse return allocator.dupe(u8, main_src);
+    const pos = std.mem.indexOf(u8, main_src, call).?;
     const line_start = if (std.mem.lastIndexOfScalar(u8, main_src[0..pos], '\n')) |nl| nl + 1 else 0;
     const indent = main_src[line_start..pos];
     const use_line = try std.fmt.allocPrint(allocator,
@@ -250,7 +251,7 @@ test "withSession: the middleware goes before the routes, and pages redirect to 
     const src =
         \\    server
         \\        .use(spider.logger)
-        \\        .mountFeatures(features)
+        \\        .mount(features)
         \\        .onError(spider.errorHandler(.{ .template_not_found_is_404 = true }))
         \\        .listen(.{}) catch |err| return err;
         \\
@@ -263,7 +264,7 @@ test "withSession: the middleware goes before the routes, and pages redirect to 
         \\        // Reads the login cookie (or a bearer token) and tells the routes
         \\        // who is there; a route that is not `.public` needs a login.
         \\        .use(spider.session.middleware())
-        \\        .mountFeatures(features)
+        \\        .mount(features)
         \\        .onError(spider.errorHandler(.{ .unauthorized_redirect = "/auth/login", .template_not_found_is_404 = true }))
         \\        .listen(.{}) catch |err| return err;
         \\
@@ -277,7 +278,7 @@ test "withSession: the middleware goes before the routes, and pages redirect to 
 
 test "withSession: an API gets the middleware only; an empty handler config gets the redirect" {
     const api_src =
-        \\        .mountFeatures(features)
+        \\        .mount(features)
         \\        .onError(spider.errorHandler(.{ .always_json = true }))
         \\
     ;
@@ -286,9 +287,13 @@ test "withSession: an API gets the middleware only; an empty handler config gets
     try t.expect(std.mem.indexOf(u8, api, ".use(spider.session.middleware())") != null);
     try t.expect(std.mem.indexOf(u8, api, "unauthorized_redirect") == null);
 
-    const bare = try withSession(t.allocator, "    .mountFeatures(features)\n    .onError(spider.errorHandler(.{}))\n", false);
+    const bare = try withSession(t.allocator, "    .mount(features)\n    .onError(spider.errorHandler(.{}))\n", false);
     defer t.allocator.free(bare);
     try t.expect(std.mem.indexOf(u8, bare, "spider.errorHandler(.{ .unauthorized_redirect = \"/auth/login\" })") != null);
+
+    const former = try withSession(t.allocator, "    .mountFeatures(features)\n    .onError(spider.errorHandler(.{}))\n", false);
+    defer t.allocator.free(former);
+    try t.expect(std.mem.indexOf(u8, former, "    .use(spider.session.middleware())\n    .mountFeatures(features)\n") != null);
 
     const no_routes = try withSession(t.allocator, "pub fn main() void {}\n", false);
     defer t.allocator.free(no_routes);

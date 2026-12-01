@@ -58,7 +58,7 @@ const features = struct {
 fn runReady() !void {
     var server = spider.app(.{});
     defer server.deinit();
-    try server.mountModules(.{ greeter, store }).mountFeatures(features).listen(.{});
+    try server.mount(.{ greeter, store }).mount(features).listen(.{});
 }
 
 const broken = struct {
@@ -76,7 +76,7 @@ const broken = struct {
 fn runBroken() !void {
     var server = spider.app(.{});
     defer server.deinit();
-    try server.mountModules(.{broken}).listen(.{});
+    try server.mount(.{broken}).listen(.{});
 }
 
 test "modules: started in dependency order before the features, routes served" {

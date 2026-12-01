@@ -1,4 +1,4 @@
-// Server.mountModules, check, migrate and listen()'s gate,
+// Server.mount of modules, check, migrate and listen()'s gate,
 // on a real Server without a network (see module.zig for the rules
 // themselves, tested there).
 
@@ -81,8 +81,8 @@ const feats = struct {
             record("boot feature");
         }
     };
-    // A module declared among the features: mountFeatures leaves it to
-    // mountModules instead of mounting it twice.
+    // A module declared among the features: mount leaves it to
+    // the call that mounts the modules, instead of mounting it twice.
     pub const notify_again = notify;
 };
 
@@ -91,12 +91,12 @@ fn runBoots(s: *Server(NoDeco)) !void {
     for (s.boot_hooks.items) |h| try h(.{ .allocator = std.testing.allocator, .io = undefined });
 }
 
-test "mountModules: dependency order, routes, jobs, modules before features, shutdown in reverse" {
+test "mount: modules in dependency order, routes, jobs, modules before features, shutdown in reverse" {
     event_count = 0;
     {
         var s = Server(NoDeco).init();
         defer s.deinit();
-        _ = s.mountModules(.{ app_notices, notify }).mountFeatures(feats);
+        _ = s.mount(.{ app_notices, notify }).mount(feats);
 
         try std.testing.expectEqual(@as(usize, 2), s.module_entries.items.len);
         try std.testing.expectEqualStrings("notify", s.module_entries.items[0].manifest.name);
@@ -105,7 +105,7 @@ test "mountModules: dependency order, routes, jobs, modules before features, shu
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
         try std.testing.expect((try s.router.match(.GET, "/notify", arena.allocator())) != null);
-        // the module's job once: mountFeatures skipped notify_again
+        // the module's job once: the list of features skipped notify_again
         try std.testing.expectEqual(@as(usize, 1), s.interval_threads.items.len);
         try std.testing.expectEqual(@as(u64, 30_000), s.interval_threads.items[0].ms);
         try std.testing.expectEqual(@as(usize, 1), s.boot_hooks.items.len);
@@ -121,11 +121,35 @@ test "mountModules: dependency order, routes, jobs, modules before features, shu
     }), recorded());
 }
 
+test "mount: a module alone, and modules in the same tuple as features" {
+    event_count = 0;
+    {
+        var s = Server(NoDeco).init();
+        defer s.deinit();
+        _ = s.mount(notify);
+        try std.testing.expectEqual(@as(usize, 1), s.module_entries.items.len);
+        try std.testing.expectEqual(@as(usize, 0), s.boot_hooks.items.len);
+    }
+    var s = Server(NoDeco).init();
+    defer s.deinit();
+    _ = s.mount(.{ feats, app_notices, notify });
+    try std.testing.expectEqual(@as(usize, 2), s.module_entries.items.len);
+    try std.testing.expectEqual(@as(usize, 1), s.boot_hooks.items.len);
+    try std.testing.expectEqual(@as(u8, 1), s.module_mounts);
+}
+
+test "mountModules, the former name, mounts the same" {
+    var s = Server(NoDeco).init();
+    defer s.deinit();
+    _ = s.mountModules(.{ app_notices, notify });
+    try std.testing.expectEqual(@as(usize, 2), s.module_entries.items.len);
+}
+
 test "check: a ready set runs every module's check, in start order" {
     event_count = 0;
     var s = Server(NoDeco).init();
     defer s.deinit();
-    _ = s.mountModules(.{ app_notices, notify });
+    _ = s.mount(.{ app_notices, notify });
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
@@ -169,7 +193,7 @@ test "check: every problem of every module, then listen() refuses before binding
     event_count = 0;
     var s = Server(NoDeco).init();
     defer s.deinit();
-    _ = s.mountModules(.{ needs_key, fails_check, with_migrations });
+    _ = s.mount(.{ needs_key, fails_check, with_migrations });
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
@@ -193,10 +217,10 @@ test "check: every problem of every module, then listen() refuses before binding
     try std.testing.expectError(error.ModulesNotReady, s.listen(.{ .port = 1, .host = "127.0.0.1" }));
 }
 
-test "mountModules: a second call is refused by listen()" {
+test "mount: a second call with modules is refused by listen()" {
     var s = Server(NoDeco).init();
     defer s.deinit();
-    _ = s.mountModules(.{notify}).mountModules(.{app_notices_alone});
+    _ = s.mount(.{notify}).mount(.{app_notices_alone});
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
@@ -214,7 +238,7 @@ const app_notices_alone = struct {
 test "migrate: without PostgreSQL error.NoDatabase; before spider.pg.init error.DatabaseNotInitialized" {
     var s = Server(NoDeco).init();
     defer s.deinit();
-    _ = s.mountModules(.{with_migrations});
+    _ = s.mount(.{with_migrations});
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     try std.testing.expectError(if (with_pg) error.DatabaseNotInitialized else error.NoDatabase, s.migrate(arena.allocator()));
@@ -223,7 +247,7 @@ test "migrate: without PostgreSQL error.NoDatabase; before spider.pg.init error.
 test "migrate: modules without migrations need no database" {
     var s = Server(NoDeco).init();
     defer s.deinit();
-    _ = s.mountModules(.{ notify, app_notices });
+    _ = s.mount(.{ notify, app_notices });
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     try std.testing.expectEqual(@as(usize, 0), try s.migrate(arena.allocator()));
@@ -237,7 +261,7 @@ const app_migrations = [_]Migration{
 test "migrations: the app's own are checked like a module's, and listen() refuses while they are not applied" {
     var s = Server(NoDeco).init();
     defer s.deinit();
-    _ = s.mountModules(.{notify}).migrations(&app_migrations);
+    _ = s.mount(.{notify}).migrations(&app_migrations);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});

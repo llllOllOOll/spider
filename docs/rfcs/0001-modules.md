@@ -7,6 +7,7 @@
 | **Created** | 2026-10-17 |
 | **Applies to** | Spider 0.10.1 and later |
 | **Proving ground** | `spider_notify`, built outside Spider in an application |
+| **Note** | Since 0.14 `server.mount` is the one call for modules and features; `mountModules` and `mountFeatures` below are its former names |
 
 ## Summary
 

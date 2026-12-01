@@ -1538,7 +1538,7 @@ test "route meta reaches the handler (c.route())" {
     try std.testing.expectEqualStrings("public=true quiet_log=false allow_http=false org_roles=0", p.body);
 }
 
-// ── mountFeatures on a real server: boot() at listen, jobs run ─────────
+// ── mount(features) on a real server: boot() at listen, jobs run ─────────
 
 var e2e_booted: std.atomic.Value(bool) = .init(false);
 var e2e_ticks: std.atomic.Value(u32) = .init(0);
@@ -1570,12 +1570,12 @@ fn typed_w(id: spider.Path(i64, "id"), c: *spider.Ctx) !spider.Response {
 
 fn runFeaturesApp(port: u16) void {
     var s = spider.appWithConfig(.{ .views_dir = null, .static_dir = null });
-    s.mountFeatures(e2e_features).listen(.{ .port = port, .host = "127.0.0.1" }) catch |err| {
+    s.mount(e2e_features).listen(.{ .port = port, .host = "127.0.0.1" }) catch |err| {
         std.log.err("features app listen() failed: {s}", .{@errorName(err)});
     };
 }
 
-test "mountFeatures: routes served, boot() ran before serving, jobs tick" {
+test "mount: routes served, boot() ran before serving, jobs tick" {
     var env = TestEnv.init();
     defer env.deinit();
     const io = env.io();

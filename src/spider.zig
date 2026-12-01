@@ -168,7 +168,7 @@ pub const env = @import("internal/env.zig");
 /// The version of this Spider (`std.SemanticVersion`): `spider.version.minor`.
 pub const version = @import("version.zig").version;
 /// Declares a module: `pub const spider_module = spider.module(.{ .name, .version, .spider, ... })`,
-/// checked at compile time. Mounted with `server.mountModules(.{ ... })`.
+/// checked at compile time. Mounted with `server.mount(.{ ... })`.
 pub const module = @import("core/module.zig").module;
 /// What a module declares about itself (`M.spider_module.manifest`).
 pub const Manifest = @import("core/module.zig").Manifest;
@@ -192,7 +192,7 @@ pub const ModuleProblem = @import("core/module.zig").Problem;
 /// if (spider.migrating()) {
 ///     var server = spider.app(.{});
 ///     defer server.deinit();
-///     return server.mountModules(.{notify}).migrations(app_migrations.all).listen(.{});
+///     return server.mount(.{notify}).migrations(app_migrations.all).listen(.{});
 /// }
 /// ```
 pub fn migrating() bool {

@@ -17,7 +17,7 @@ const PathMiddlewareEntry = struct {
 };
 
 /// A set of routes under one prefix, built by a feature and mounted on the
-/// server (`server.mount(g)` or `server.mountFeatures(features)`).
+/// server (`server.mount(g)`, or `server.mount(features)` for a feature's).
 ///
 /// ```zig
 /// pub fn build() spider.Group {

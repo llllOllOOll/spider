@@ -2,13 +2,14 @@
 //! its middleware and (with views) hands it to features/auth, whose
 //! routes.zig registers login/callback/session/logout.
 //!
-//! Apps whose main.zig calls `server.mountFeatures(features)` get the
+//! Apps whose main.zig calls `server.mount(features)` get the
 //! middleware right before it (features/auth is mounted with the others).
 //! Older apps, which list routes in main.zig, get the middleware and
-//! `.mountFeature(features.auth)` before their first route (or `.onError(`).
+//! `.mount(features.auth)` before their first route (or `.onError(`).
 
 const std = @import("std");
 const fs_utils = @import("fs_utils.zig");
+const routes_updater = @import("routes_updater.zig");
 
 fn removeLine(allocator: std.mem.Allocator, content: []const u8, marker: []const u8) ![]u8 {
     const pos = std.mem.indexOf(u8, content, marker) orelse return try allocator.dupe(u8, content);
@@ -82,9 +83,12 @@ pub fn transform(
     // Middleware (+ the auth feature's routes in older apps).
     const use_line = try std.fmt.allocPrint(allocator, "        .use({s}_auth.middleware())\n", .{provider});
     defer allocator.free(use_line);
-    if (try insertBeforeLine(allocator, &result, ".mountFeatures(features)", use_line)) return result;
+    if (routes_updater.featuresCall(result)) |call| {
+        _ = try insertBeforeLine(allocator, &result, call, use_line);
+        return result;
+    }
 
-    const legacy = try std.fmt.allocPrint(allocator, "{s}{s}", .{ use_line, if (api) "" else "        .mountFeature(features.auth)\n" });
+    const legacy = try std.fmt.allocPrint(allocator, "{s}{s}", .{ use_line, if (api) "" else "        .mount(features.auth)\n" });
     defer allocator.free(legacy);
     if (!try insertBeforeLine(allocator, &result, ".get(\"/\", home.controller.index, .{})", legacy))
         _ = try insertBeforeLine(allocator, &result, ".onError(", legacy);
@@ -119,14 +123,14 @@ const kc_config =
     \\
 ;
 
-test "transform: mountFeatures app gets provider, hand-over and middleware" {
+test "transform: an app that mounts every feature gets provider, hand-over and middleware" {
     const src =
         \\    var server = spider.app(.{});
         \\    defer server.deinit();
         \\
         \\    server
         \\        .use(spider.logger)
-        \\        .mountFeatures(features)
+        \\        .mount(features)
         \\        .onError(spider.errorHandler(.{}))
     ;
     const out = try transform(t.allocator, src, "keycloak", kc_config, false);
@@ -144,12 +148,12 @@ test "transform: mountFeatures app gets provider, hand-over and middleware" {
         \\    server
         \\        .use(spider.logger)
         \\        .use(keycloak_auth.middleware())
-        \\        .mountFeatures(features)
+        \\        .mount(features)
         \\        .onError(spider.errorHandler(.{}))
     , out);
 }
 
-test "transform: older main.zig gets middleware and mountFeature(features.auth)" {
+test "transform: older main.zig gets middleware and mount(features.auth)" {
     const src =
         \\    var server = spider.app(.{});
         \\    server
@@ -160,7 +164,7 @@ test "transform: older main.zig gets middleware and mountFeature(features.auth)"
     defer t.allocator.free(out);
     try t.expect(std.mem.indexOf(u8, out,
         \\        .use(keycloak_auth.middleware())
-        \\        .mountFeature(features.auth)
+        \\        .mount(features.auth)
         \\        .get("/", home.controller.index, .{})
     ) != null);
 }
@@ -170,10 +174,24 @@ test "transform: API mode has no hand-over and no auth routes" {
         \\    var server = spider.app(.{});
         \\    server
         \\        .use(spider.logger)
-        \\        .mountFeatures(features)
+        \\        .mount(features)
     ;
     const out = try transform(t.allocator, src, "keycloak", kc_config, true);
     defer t.allocator.free(out);
     try t.expect(std.mem.indexOf(u8, out, "features.auth") == null);
+    try t.expect(std.mem.indexOf(u8, out, "        .use(keycloak_auth.middleware())\n        .mount(features)") != null);
+}
+
+test "transform: an app that writes mountFeatures(features) is one that mounts every feature" {
+    const src =
+        \\    var server = spider.app(.{});
+        \\    server
+        \\        .mountFeatures(features)
+        \\        .onError(spider.errorHandler(.{}))
+        \\
+    ;
+    const out = try transform(t.allocator, src, "keycloak", kc_config, false);
+    defer t.allocator.free(out);
     try t.expect(std.mem.indexOf(u8, out, "        .use(keycloak_auth.middleware())\n        .mountFeatures(features)") != null);
+    try t.expect(std.mem.indexOf(u8, out, ".mount(features.auth)") == null);
 }

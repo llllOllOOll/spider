@@ -4,7 +4,7 @@
 //! fn run() !void {
 //!     var server = spider.app(.{});
 //!     defer server.deinit();
-//!     try server.mountFeatures(features).listen(.{});
+//!     try server.mount(features).listen(.{});
 //! }
 //!
 //! test "the feed lists the posts" {

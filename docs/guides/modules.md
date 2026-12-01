@@ -31,7 +31,7 @@ server from listening. The design and the decisions behind it are in
 
    var server = spider.app(.{});
    defer server.deinit();
-   try server.mountModules(.{notify}).mountFeatures(features).listen(.{});
+   try server.mount(.{notify}).mount(features).listen(.{});
    ```
 
 3. Apply its migrations and check it:
@@ -113,7 +113,7 @@ pub const routes = struct {
 | `.name` matches `[a-z][a-z0-9_]*`, at most 64 bytes | the field and the value |
 | `.version` is semver | |
 | `.spider` is a range and contains `spider.version` | the range and this Spider's version |
-| `.requires`: module names, not itself, no repeats; every one mounted in the same `mountModules` call; no cycle | the missing module, or the modules in the cycle |
+| `.requires`: module names, not itself, no repeats; every one mounted in the same `mount` call; no cycle | the missing module, or the modules in the cycle |
 | migrations named `NNNN_description`, in increasing order, with SQL | the migration |
 | env names `[A-Z][A-Z0-9_]*`, unique | the name |
 | `check`, `boot`, `shutdown` with these exact signatures; `jobs` a tuple of `spider.every`; a `pub fn` in `routes` returning `spider.Group` takes no parameters | the declaration and the expected signature |
@@ -122,7 +122,7 @@ pub const routes = struct {
 ### Lifecycle
 
 ```text
-compile   spider.module + mountModules: manifests, signatures, order
+compile   spider.module + mount: manifests, signatures, order
 listen()  checks of every module ─ any problem? refuse to start, list them all
           boot(module 1) → boot(module 2) → … → the features' boot → serve
 deinit()  jobs stop → shutdown(module N) → … → shutdown(module 1)
@@ -153,7 +153,7 @@ deinit()  jobs stop → shutdown(module N) → … → shutdown(module 1)
   ```zig
   var server = spider.app(.{});
   defer server.deinit();
-  _ = server.mountModules(.{my_module});
+  _ = server.mount(.{my_module});
   try std.testing.expect(!server.check(arena, io).ok()); // migrations pending
   _ = try server.migrate(arena);
   try std.testing.expect(server.check(arena, io).ok());
@@ -194,11 +194,11 @@ defer spider.pg.deinit();
 if (spider.migrating()) {
     var migrator = spider.app(.{});
     defer migrator.deinit();
-    return migrator.mountModules(modules).migrations(migrations).listen(.{});
+    return migrator.mount(modules).migrations(migrations).listen(.{});
 }
 var server = spider.app(.{});
 defer server.deinit();
-try server.mountModules(modules).migrations(migrations).mountFeatures(features).listen(.{});
+try server.mount(modules).migrations(migrations).mount(features).listen(.{});
 ```
 
 - **Same rules, same table.** The modules' migrations run first, then the

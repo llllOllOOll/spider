@@ -208,9 +208,9 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, feature: []const u8, api: b
     std.debug.print("  update  src/features/mod.zig\n", .{});
 
     switch (try routes_updater.wireFeature(io, allocator, root_dir, feature)) {
-        .automatic => std.debug.print("  (routes mounted by mountFeatures in src/main.zig)\n", .{}),
-        .inserted => std.debug.print("  update  src/main.zig (.mountFeature(features.{s}))\n", .{feature}),
-        .manual, .no_main => std.debug.print("warning: add `.mountFeature(features.{s})` to the server in src/main.zig\n", .{feature}),
+        .automatic => std.debug.print("  (routes mounted by mount(features) in src/main.zig)\n", .{}),
+        .inserted => std.debug.print("  update  src/main.zig (.mount(features.{s}))\n", .{feature}),
+        .manual, .no_main => std.debug.print("warning: add `.mount(features.{s})` to the server in src/main.zig\n", .{feature}),
     }
 
     std.debug.print("\nDone! Next:\n", .{});

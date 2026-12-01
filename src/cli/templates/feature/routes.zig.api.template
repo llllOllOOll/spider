@@ -2,7 +2,7 @@ const spider = @import("spider");
 const controller = @import("controller.zig");
 
 /// Routes of the {{feature}} feature. src/main.zig mounts them with
-/// `server.mountFeatures(features)`: every pub fn here with no parameters
+/// `server.mount(features)`: every pub fn here with no parameters
 /// that returns a spider.Group. Paths are relative to the group prefix.
 ///
 /// The 3rd argument of each route is its config, checked at compile time:

@@ -120,7 +120,7 @@ pub fn main(init: std.process.Init) !void {
                     const code = try modules_cmd.runApp(io, init.environ_map, "SPIDER_MIGRATE");
                     if (code != 0) std.process.exit(code);
                 } else if (scope == .modules_only) {
-                    std.debug.print("no module mounted (no mountModules( under src/): nothing to do\n", .{});
+                    std.debug.print("no module mounted (no server.mount(modules) under src/): nothing to do\n", .{});
                 }
             }
             if (scope != .modules_only) try migrate.run(io, allocator);

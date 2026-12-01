@@ -279,6 +279,14 @@ used.
 
 ### Changed
 
+- **One `mount` for everything an app is made of.** `server.mount(x)`
+  takes the features (`mount(features)`), one feature
+  (`mount(features.home)`), the modules (`mount(.{ notify, audit })`), a
+  `spider.Group`, or a tuple of any of these, and decides by the type when
+  the app compiles. `mountFeatures`, `mountFeature` and `mountModules`
+  still compile and do the same; they are deprecated. What `spider new`
+  and the generators write uses `mount`, and the generators work on an
+  app that uses the former names.
 - **`spider new` registers the templates with `spider.addTemplates(b,
   spider_dep, "src")`**: no `generate-templates` step in `build.zig`, no
   `spider_templates` line in `main.zig`, no `src/embedded_templates.zig`.
