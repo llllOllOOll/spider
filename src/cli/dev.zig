@@ -110,11 +110,11 @@ pub const Options = struct {
     /// No progress lines (tests).
     quiet: bool = false,
     poll_ms: u32 = 30,
-    /// How often the set of `*.sql` files under `src/` is checked. When a
-    /// file is added, removed or renamed the build is started again:
-    /// `addMigrations` lists them when build.zig is configured, and a
-    /// running `zig build --watch` never configures again.
-    sql_check_ms: u32 = 1000,
+    /// How often the set of migrations and templates is checked. When a file
+    /// is added, removed or renamed the build is started again: they are
+    /// listed when build.zig is configured, and a running `zig build
+    /// --watch` never configures again.
+    files_check_ms: u32 = 1000,
     /// How long the build gets to exit after being asked to, before it is
     /// killed.
     grace_ms: u32 = 2000,
@@ -409,8 +409,8 @@ pub fn supervise(
         return err;
     };
     defer build.stop(io, gpa, opts.grace_ms);
-    var sql_files = sqlFilesSignature(io, gpa, root);
-    var sql_checked = Io.Timestamp.now(io, .awake);
+    var listed_files = listedFilesSignature(io, gpa, root);
+    var files_checked = Io.Timestamp.now(io, .awake);
 
     var summary: Summary = .{};
     var app: ?*Proc = null;
@@ -539,12 +539,12 @@ pub fn supervise(
             }
         }
 
-        if (sql_checked.durationTo(Io.Timestamp.now(io, .awake)).toMilliseconds() >= opts.sql_check_ms) {
-            sql_checked = Io.Timestamp.now(io, .awake);
-            const now_sql = sqlFilesSignature(io, gpa, root);
-            if (now_sql != sql_files) {
-                sql_files = now_sql;
-                say(opts, "a .sql file was added or removed: starting the build again (it lists the migrations when configured)", .{});
+        if (files_checked.durationTo(Io.Timestamp.now(io, .awake)).toMilliseconds() >= opts.files_check_ms) {
+            files_checked = Io.Timestamp.now(io, .awake);
+            const now_files = listedFilesSignature(io, gpa, root);
+            if (now_files != listed_files) {
+                listed_files = now_files;
+                say(opts, "a template or a migration was added or removed: starting the build again (it lists them when configured)", .{});
                 build.stop(io, gpa, opts.grace_ms);
                 build = Proc.start(io, gpa, .{
                     .argv = build_argv,
@@ -563,21 +563,28 @@ pub fn supervise(
     return summary;
 }
 
-/// Which `*.sql` files there are under `src/` (paths only, in any order):
-/// a value that changes when one is added, removed or renamed, and not when
-/// one is edited. 0 when there is no `src/`.
-fn sqlFilesSignature(io: Io, gpa: std.mem.Allocator, root: Io.Dir) u64 {
-    var src = root.openDir(io, "src", .{ .iterate = true }) catch return 0;
-    defer src.close(io);
-    var walker = src.walk(gpa) catch return 0;
-    defer walker.deinit();
+/// Which files the build lists when it is configured there are, the
+/// migrations and the templates (paths only, in any order): a value that
+/// changes when one is added, removed or renamed, and not when one is edited.
+fn listedFilesSignature(io: Io, gpa: std.mem.Allocator, root: Io.Dir) u64 {
+    const extensions = [_][]const u8{ ".sql", ".html", ".md" };
     var sum: u64 = 0;
     var count: u64 = 0;
-    while (walker.next(io) catch null) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".sql")) continue;
-        // Order-independent: the walk order is the file system's.
-        sum +%= std.hash.Wyhash.hash(0, entry.path);
-        count += 1;
+    for ([_][]const u8{ "src", "views" }) |folder| {
+        var dir = root.openDir(io, folder, .{ .iterate = true }) catch continue;
+        defer dir.close(io);
+        var walker = dir.walk(gpa) catch return 0;
+        defer walker.deinit();
+        while (walker.next(io) catch null) |entry| {
+            if (entry.kind != .file) continue;
+            const is_listed = for (extensions) |extension| {
+                if (std.mem.endsWith(u8, entry.basename, extension)) break true;
+            } else false;
+            if (!is_listed) continue;
+            // Order-independent: the walk order is the file system's.
+            sum +%= std.hash.Wyhash.hash(0, entry.path);
+            count += 1;
+        }
     }
     return sum ^ (count *% 0x9E3779B97F4A7C15);
 }
@@ -669,7 +676,7 @@ const Fixture = struct {
             .stop = &self.stop,
             .quiet = true,
             .poll_ms = 5,
-            .sql_check_ms = 20,
+            .files_check_ms = 20,
             .grace_ms = 1000,
             .port = self.port,
         });
@@ -1040,6 +1047,34 @@ test "supervise: a migration file added or removed under src restarts the build,
     try fx.expectFile("builds.log", "b\nb\n");
 
     try fx.tmp.dir.deleteFile(testing.io, "src/core/db/migrations/0002_b.sql");
+    try fx.expectFile("builds.log", "b\nb\nb\n");
+
+    _ = try fx.finish();
+}
+
+test "supervise: a template added or removed restarts the build, so c.view finds it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const fx = try Fixture.init(script_prelude ++
+        \\echo b >> builds.log
+        \\app one; notify one 1
+        \\exec sleep 30
+        \\
+    );
+    defer fx.deinit();
+    try fx.tmp.dir.createDirPath(testing.io, "src/features/home/views");
+    try fx.start();
+    try fx.expectFile("builds.log", "b\n");
+
+    try fx.tmp.dir.createDirPath(testing.io, "src/features/books/views");
+    try fs_utils.writeFile(testing.io, fx.tmp.dir, "src/features/books/views/page.html", "<p></p>\n");
+    try fx.expectFile("builds.log", "b\nb\n");
+
+    // Editing one is the watch's job: no restart.
+    try fs_utils.writeFile(testing.io, fx.tmp.dir, "src/features/books/views/page.html", "<b></b>\n");
+    Io.sleep(testing.io, .fromMilliseconds(200), .awake) catch {};
+    try fx.expectFile("builds.log", "b\nb\n");
+
+    try fx.tmp.dir.deleteFile(testing.io, "src/features/books/views/page.html");
     try fx.expectFile("builds.log", "b\nb\nb\n");
 
     _ = try fx.finish();

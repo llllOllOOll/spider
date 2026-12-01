@@ -107,19 +107,6 @@ pub fn devStep(b: *std.Build, tool: *std.Build.Step.Compile, exe: *std.Build.Ste
     return run;
 }
 
-/// The app's own migrations, embedded in the binary: a module whose `all`
-/// is a `[]const spider.Migration` with every `*.sql` file directly in `dir`
-/// (relative to the build root), sorted by name, each named after its file
-/// without `.sql`. Hand it to `server.migrations(...)`; `spider migrate`
-/// (`SPIDER_MIGRATE=1`) then applies them after the modules' ones, and the
-/// binary is all a deploy needs to migrate. A new file is picked up on the
-/// next build (the build script is configured again).
-///
-///     // an app's build.zig
-///     const spider_build = @import("spider");
-///     exe.root_module.addImport("migrations", spider_build.addMigrations(b, spider_dep, "src/core/db/migrations"));
-///     // main.zig
-///     _ = server.migrations(@import("migrations").all);
 /// The app's templates, for `c.view` and for release builds: runs
 /// Spider's template generator on every `*.html` and `*.md` file under `dir`
 /// (relative to the build root, searched recursively) and hands the result
@@ -154,6 +141,19 @@ pub fn addTemplates(b: *std.Build, spider_dep: *std.Build.Dependency, dir: []con
     }));
 }
 
+/// The app's own migrations, embedded in the binary: a module whose `all`
+/// is a `[]const spider.Migration` with every `*.sql` file directly in `dir`
+/// (relative to the build root), sorted by name, each named after its file
+/// without `.sql`. Hand it to `server.migrations(...)`; `spider migrate`
+/// (`SPIDER_MIGRATE=1`) then applies them after the modules' ones, and the
+/// binary is all a deploy needs to migrate. A new file is picked up on the
+/// next build (the build script is configured again).
+///
+///     // an app's build.zig
+///     const spider_build = @import("spider");
+///     exe.root_module.addImport("migrations", spider_build.addMigrations(b, spider_dep, "src/core/db/migrations"));
+///     // main.zig
+///     _ = server.migrations(@import("migrations").all);
 pub fn addMigrations(b: *std.Build, spider_dep: *std.Build.Dependency, dir: []const u8) *std.Build.Module {
     return migrationsModule(b, spider_dep.module("spider"), dir);
 }
