@@ -241,8 +241,8 @@ test "router: two routes may name the param at the same position differently" {
     try r.addRoute(.POST, "/posts/:id", .{ .handler = h2 });
     try r.addRoute(.GET, "/posts/:id/comments/:comment", .{ .handler = h2 });
 
-    const by_author = (try r.match(.GET, "/posts/ana", arena.allocator())).?;
-    try std.testing.expectEqualStrings("ana", by_author.params.get("author").?);
+    const by_author = (try r.match(.GET, "/posts/ann", arena.allocator())).?;
+    try std.testing.expectEqualStrings("ann", by_author.params.get("author").?);
     try std.testing.expect(by_author.params.get("id") == null);
 
     const by_id = (try r.match(.POST, "/posts/7", arena.allocator())).?;

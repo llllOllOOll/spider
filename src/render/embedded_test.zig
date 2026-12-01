@@ -199,13 +199,13 @@ test "Ctx views: current_user is the signed-in user, in the layout and in compon
     try std.testing.expectEqualStrings("<i>guest</i><p>|</p>", try page.render(.{}, alc));
 
     var c = testCtx(alc);
-    try c.setUser(.{ .id = "7", .email = "ana@example.com", .name = "Ana <Ribeiro>" });
+    try c.setUser(.{ .id = "7", .email = "ann@example.com", .name = "Ann <Reed>" });
     page = (try c.prepareEmbedded(&fixture_map, "who/page", .{})).template;
-    try std.testing.expectEqualStrings("<b>Ana &lt;Ribeiro&gt;</b><p>7|ana@example.com</p>", try page.render(.{}, alc));
+    try std.testing.expectEqualStrings("<b>Ann &lt;Reed&gt;</b><p>7|ann@example.com</p>", try page.render(.{}, alc));
 
     // A fragment gets it too.
     page = (try c.prepareEmbedded(&fixture_map, "who/page", .{})).template;
-    try std.testing.expectEqualStrings("<p>7|ana@example.com</p>", try page.renderFragment("Who", .{}, alc));
+    try std.testing.expectEqualStrings("<p>7|ann@example.com</p>", try page.renderFragment("Who", .{}, alc));
 }
 
 test "Ctx views: the handler's own current_user wins" {
@@ -214,8 +214,8 @@ test "Ctx views: the handler's own current_user wins" {
     const alc = arena.allocator();
 
     var c = testCtx(alc);
-    try c.setUser(.{ .id = "7", .name = "Ana" });
+    try c.setUser(.{ .id = "7", .name = "Ann" });
     var page = (try c.prepareEmbedded(&fixture_map, "who/page", .{})).template;
-    const out = try page.render(.{ .current_user = .{ .id = "1", .name = "Bia", .email = "" } }, alc);
-    try std.testing.expectEqualStrings("<b>Bia</b><p>1|</p>", out);
+    const out = try page.render(.{ .current_user = .{ .id = "1", .name = "Bea", .email = "" } }, alc);
+    try std.testing.expectEqualStrings("<b>Bea</b><p>1|</p>", out);
 }

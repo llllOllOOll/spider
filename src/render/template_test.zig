@@ -1159,7 +1159,7 @@ test "{ list.len } prints the count, as in a condition" {
     const items = [_]Item{ .{ .id = "a" }, .{ .id = "b" } };
     var tmpl = try Template.init(alc, "[{ items.len }][{ name.len }][{ none.len }]");
     defer tmpl.deinit();
-    const out = try tmpl.render(.{ .items = @as([]const Item, &items), .name = "Ana" }, alc);
+    const out = try tmpl.render(.{ .items = @as([]const Item, &items), .name = "Ann" }, alc);
     defer alc.free(out);
     try std.testing.expectEqualStrings("[2][3][]", out);
 }

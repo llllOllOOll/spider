@@ -38,7 +38,7 @@ pub fn problem(r: Registration) ?[]const u8 {
 }
 
 /// The name without the spaces around it and the email as it is stored:
-/// trimmed and in lower case, so Ana@Example.com and ana@example.com are
+/// trimmed and in lower case, so Ann@Example.com and ann@example.com are
 /// one account.
 pub fn tidy(arena: std.mem.Allocator, r: Registration) !Registration {
     return .{
@@ -63,23 +63,23 @@ fn looksLikeEmail(email: []const u8) bool {
 }
 
 test "problem: a complete registration has none" {
-    try std.testing.expect(problem(.{ .name = "Ana", .email = "ana@example.com", .password = "long enough" }) == null);
+    try std.testing.expect(problem(.{ .name = "Ann", .email = "ann@example.com", .password = "long enough" }) == null);
 }
 
 test "problem: names what is missing or wrong" {
     try std.testing.expectEqualStrings("Tell us your name.", problem(.{ .email = "a@b.co", .password = "12345678" }).?);
-    try std.testing.expectEqualStrings("That does not look like an email address.", problem(.{ .name = "Ana", .email = "ana", .password = "12345678" }).?);
-    try std.testing.expectEqualStrings("Use a password of at least 8 characters.", problem(.{ .name = "Ana", .email = "a@b.co", .password = "1234567" }).?);
+    try std.testing.expectEqualStrings("That does not look like an email address.", problem(.{ .name = "Ann", .email = "ann", .password = "12345678" }).?);
+    try std.testing.expectEqualStrings("Use a password of at least 8 characters.", problem(.{ .name = "Ann", .email = "a@b.co", .password = "1234567" }).?);
     for ([_][]const u8{ "", "@b.co", "a@", "a@b", "a@.co", "a@b.", "a b@c.co", "a@@b.co" }) |bad| {
-        try std.testing.expect(problem(.{ .name = "Ana", .email = bad, .password = "12345678" }) != null);
+        try std.testing.expect(problem(.{ .name = "Ann", .email = bad, .password = "12345678" }) != null);
     }
 }
 
 test "tidy: trims the name, lowers the email, leaves the password alone" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    const r = try tidy(arena.allocator(), .{ .name = "  Ana  ", .email = " Ana@Example.COM ", .password = " Secret " });
-    try std.testing.expectEqualStrings("Ana", r.name);
-    try std.testing.expectEqualStrings("ana@example.com", r.email);
+    const r = try tidy(arena.allocator(), .{ .name = "  Ann  ", .email = " Ann@Example.COM ", .password = " Secret " });
+    try std.testing.expectEqualStrings("Ann", r.name);
+    try std.testing.expectEqualStrings("ann@example.com", r.email);
     try std.testing.expectEqualStrings(" Secret ", r.password);
 }

@@ -99,13 +99,13 @@ test "server: a static file answers GET and HEAD; another method goes to the rou
 test "server: a path parameter arrives decoded" {
     const app = try spider.testing.start(run);
 
-    var spaced = try app.get("/users/Ana%20Ribeiro");
+    var spaced = try app.get("/users/Ann%20Reed");
     defer spaced.deinit();
-    try std.testing.expectEqualStrings("Ana Ribeiro", spaced.body);
+    try std.testing.expectEqualStrings("Ann Reed", spaced.body);
 
-    var accented = try app.get("/users/Jo%C3%A3o");
+    var accented = try app.get("/users/Zo%C3%AB");
     defer accented.deinit();
-    try std.testing.expectEqualStrings("João", accented.body);
+    try std.testing.expectEqualStrings("Zoë", accented.body);
 
     // An encoded slash is part of the value, not a path separator.
     var slashed = try app.get("/users/a%2Fb");

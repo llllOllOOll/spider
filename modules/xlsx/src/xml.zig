@@ -128,7 +128,7 @@ test "attribute values escape quotes and whitespace controls" {
 
 test "cell text: markup, line breaks and accents" {
     try expectWritten(writeCellText, "a &lt; b &amp;&amp; c &gt; d", "a < b && c > d");
-    try expectWritten(writeCellText, "linha 1\nlinha 2\tfim", "linha 1\nlinha 2\tfim");
+    try expectWritten(writeCellText, "line 1\nline 2\tend", "line 1\nline 2\tend");
     try expectWritten(writeCellText, "Café — naïve ✓ 😀", "Café — naïve ✓ 😀");
     try expectWritten(writeCellText, "\"quoted\" 'text'", "\"quoted\" 'text'");
 }

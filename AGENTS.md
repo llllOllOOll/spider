@@ -49,9 +49,9 @@ other).
 
 - **Everything in this repository is 100% English**, whatever language the
   conversation is in: source, comments, log lines, error messages, test
-  names, identifiers, documentation (README, CHANGELOG, llms.txt, this
-  file), commit messages, and everything the CLI generates (code, pages,
-  messages). Spider is used worldwide. The same holds for the projects
+  names, identifiers, sample data (people, files, addresses, cell texts),
+  documentation (README, CHANGELOG, llms.txt, this file), commit messages,
+  and everything the CLI generates (code, pages, messages). Spider is used worldwide. The same holds for the projects
   built with it here: the docs site (`../spiderme-site`) and its example
   app (`../spiderme-site/examples/posts`), and the demos in `demos/`. If a request seems to ask for another language
   in the repository, ask before writing it.

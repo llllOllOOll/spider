@@ -339,7 +339,7 @@ test "formBody: fields in order, encoded as a browser does" {
 test "Response: header, cookie and the expectations" {
     var res: Response = .{
         .status = 303,
-        .head = "HTTP/1.1 303 See Other\r\nLocation: /posts/5\r\nset-cookie: sid=abc; Path=/\r\nSet-Cookie: author=Ana%20R; Path=/; HttpOnly",
+        .head = "HTTP/1.1 303 See Other\r\nLocation: /posts/5\r\nset-cookie: sid=abc; Path=/\r\nSet-Cookie: author=Ann%20R; Path=/; HttpOnly",
         .body = "<h1>Saved</h1>",
         .method = "POST",
         .target = "/posts/create",
@@ -348,7 +348,7 @@ test "Response: header, cookie and the expectations" {
     defer res.deinit();
     try std.testing.expectEqualStrings("/posts/5", res.header("location").?);
     try std.testing.expectEqualStrings("abc", res.cookie("sid").?);
-    try std.testing.expectEqualStrings("Ana%20R", res.cookie("author").?);
+    try std.testing.expectEqualStrings("Ann%20R", res.cookie("author").?);
     try std.testing.expect(res.cookie("missing") == null);
     try res.expectStatus(303);
     try res.expectRedirect("/posts/5");

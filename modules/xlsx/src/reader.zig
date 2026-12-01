@@ -1213,7 +1213,7 @@ const ns = "xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" 
 const rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const root_rels = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" ++
     "<Relationship Id=\"rId1\" Type=\"" ++ rel ++ "/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>";
-const one_sheet_workbook = "<workbook " ++ ns ++ "><sheets><sheet name=\"Dados\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>";
+const one_sheet_workbook = "<workbook " ++ ns ++ "><sheets><sheet name=\"Pages\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>";
 const one_sheet_rels = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" ++
     "<Relationship Id=\"rId1\" Type=\"" ++ rel ++ "/worksheet\" Target=\"worksheets/sheet1.xml\"/>" ++
     "<Relationship Id=\"rId2\" Type=\"" ++ rel ++ "/styles\" Target=\"styles.xml\"/>" ++
@@ -1326,7 +1326,7 @@ test "round trip: what the writer writes, the reader reads" {
     try first.set(6, 2, .{ .text = "=1+1" });
     try first.hideRow(6);
     try first.mergeCells(.{ .first_row = 8, .first_col = 0, .last_row = 9, .last_col = 2 });
-    const second = try wb.addSheet("Vazia");
+    const second = try wb.addSheet("Empty");
     _ = second;
     const third = try wb.addSheet("Only café");
     try third.set(0, 0, .{ .text = "Café" });
@@ -1341,7 +1341,7 @@ test "round trip: what the writer writes, the reader reads" {
     try testing.expectEqual(Visibility.visible, book.sheets()[1].visibility);
     try testing.expectEqual(@as(?usize, 2), book.sheetIndex("only café"));
     try testing.expectEqual(@as(?usize, 0), book.sheetIndex("RESULT"));
-    try testing.expectEqual(@as(?usize, null), book.sheetIndex("Outra"));
+    try testing.expectEqual(@as(?usize, null), book.sheetIndex("Other"));
 
     const got = try dump(testing.allocator, bytes, .{}, .{ .formulas = true });
     defer testing.allocator.free(got);
@@ -1432,7 +1432,7 @@ test "formulas: cached values of every type, shared formulas, text only on reque
 }
 
 const date_styles = "<styleSheet " ++ ns ++ "><numFmts count=\"4\">" ++
-    "<numFmt numFmtId=\"164\" formatCode=\"dd/mm/yyyy\\ hh:mm\"/><numFmt numFmtId=\"165\" formatCode=\"#,##0.00&quot; dias&quot;\"/>" ++
+    "<numFmt numFmtId=\"164\" formatCode=\"dd/mm/yyyy\\ hh:mm\"/><numFmt numFmtId=\"165\" formatCode=\"#,##0.00&quot; days&quot;\"/>" ++
     "<numFmt numFmtId=\"166\" formatCode=\"[h]:mm:ss\"/><numFmt numFmtId=\"167\" formatCode=\"[$-416]d \\d\\e mmmm \\d\\e yyyy;@\"/></numFmts>" ++
     "<cellXfs count=\"8\"><xf numFmtId=\"0\"/><xf numFmtId=\"14\"/><xf numFmtId=\"22\"/><xf numFmtId=\"164\"/>" ++
     "<xf numFmtId=\"165\"/><xf numFmtId=\"20\"/><xf numFmtId=\"166\"/><xf numFmtId=\"167\"/></cellXfs></styleSheet>";
@@ -1457,14 +1457,14 @@ test "dates: by number format, in both date systems, with the 1900 leap-year bug
     , .{
         .sheet = "<worksheet " ++ ns ++ "><sheetData>" ++ cells ++ "</sheetData></worksheet>",
         .styles = date_styles,
-        .workbook = "<workbook " ++ ns ++ "><workbookPr date1904=\"1\"/><sheets><sheet name=\"Dados\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>",
+        .workbook = "<workbook " ++ ns ++ "><workbookPr date1904=\"1\"/><sheets><sheet name=\"Pages\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>",
     });
 }
 
 test "sheet list: hidden sheets, chart sheets, lookup, and no shared strings or styles part" {
     const bytes = try package(&.{
         .{ "_rels/.rels", root_rels },
-        .{ "xl/workbook.xml", "<workbook " ++ ns ++ "><sheets><sheet name=\"A\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"Oculta\" sheetId=\"2\" state=\"hidden\" r:id=\"rId2\"/>" ++
+        .{ "xl/workbook.xml", "<workbook " ++ ns ++ "><sheets><sheet name=\"A\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"Hidden\" sheetId=\"2\" state=\"hidden\" r:id=\"rId2\"/>" ++
             "<sheet name=\"Very hidden\" sheetId=\"3\" state=\"veryHidden\" r:id=\"rId3\"/><sheet name=\"Résumé\" sheetId=\"4\" r:id=\"rId4\"/></sheets></workbook>" },
         .{ "xl/_rels/workbook.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" ++
             "<Relationship Id=\"rId2\" Type=\"" ++ rel ++ "/worksheet\" Target=\"/xl/worksheets/b.xml\"/>" ++
@@ -1592,7 +1592,7 @@ fn sampleBytes(gpa: std.mem.Allocator) ![]u8 {
     const sheet = try wb.addSheet("S");
     try sheet.setRow(0, 0, &.{ .{ .text = "Name" }, .{ .text = "Value" }, .{ .text = "Date" } }, .{ .bold = true });
     for (1..40) |row| {
-        try sheet.set(@intCast(row), 0, .{ .text = if (row % 2 == 0) "Fulano & Cia" else "Beltrano <b>" });
+        try sheet.set(@intCast(row), 0, .{ .text = if (row % 2 == 0) "Taylor & Co" else "Jordan <b>" });
         try sheet.set(@intCast(row), 1, .{ .number = @as(f64, @floatFromInt(row)) * 1.5 });
         try sheet.set(@intCast(row), 2, .{ .date = .{ .year = 2026, .month = 1, .day = @intCast(row % 28 + 1) } });
     }
@@ -1662,7 +1662,7 @@ test "number formats: what counts as a date, a time, an elapsed time" {
     for (times) |code| try testing.expectEqual(NumberKind.time, classifyFormat(code));
     const durations = [_][]const u8{ "[h]:mm:ss", "[mm]:ss", "[ss]" };
     for (durations) |code| try testing.expectEqual(NumberKind.duration, classifyFormat(code));
-    const numbers = [_][]const u8{ "General", "0", "0.00", "#,##0.00", "0%", "00000000000", "@", "#,##0.00\" dias\"", "_-\"R$\"* #,##0.00_-;\\-\"R$\"* #,##0.00_-;_-\"R$\"* \"-\"??_-;_-@_-", "[Red]0.00", "0.00E+00", "#,##0.00_);\\(#,##0.00\\)", "\"h\"0", "[>100]0;0", "" };
+    const numbers = [_][]const u8{ "General", "0", "0.00", "#,##0.00", "0%", "00000000000", "@", "#,##0.00\" days\"", "_-\"US$\"* #,##0.00_-;\\-\"US$\"* #,##0.00_-;_-\"US$\"* \"-\"??_-;_-@_-", "[Red]0.00", "0.00E+00", "#,##0.00_);\\(#,##0.00\\)", "\"h\"0", "[>100]0;0", "" };
     for (numbers) |code| try testing.expectEqual(NumberKind.number, classifyFormat(code));
     try testing.expectEqualStrings("m/d/yy h:mm", builtinFormat(22));
     try testing.expectEqualStrings("General", builtinFormat(0));
@@ -1693,7 +1693,7 @@ test "moving a shared formula" {
     const arena = arena_state.allocator();
     try testing.expectEqualStrings("B3*$C$1+C3", try shiftFormula(arena, "B2*$C$1+C2", 1, 0));
     try testing.expectEqualStrings("SUM(C5:$A9,C$2)", try shiftFormula(arena, "SUM(B2:$A6,B$2)", 3, 1));
-    try testing.expectEqualStrings("LOG10(B2)+\"A1 stays\"&'A1'!B2+Plan1!B2", try shiftFormula(arena, "LOG10(A1)+\"A1 stays\"&'A1'!A1+Plan1!A1", 1, 1));
+    try testing.expectEqualStrings("LOG10(B2)+\"A1 stays\"&'A1'!B2+Data!B2", try shiftFormula(arena, "LOG10(A1)+\"A1 stays\"&'A1'!A1+Data!A1", 1, 1));
     // Off the sheet: the reference is lost, as in a spreadsheet.
     try testing.expectEqualStrings("#REF!+A2", try shiftFormula(arena, "A1+A3", -1, 0));
     try testing.expectEqualStrings("#REF!", try shiftFormula(arena, "XFD1", 0, 1));

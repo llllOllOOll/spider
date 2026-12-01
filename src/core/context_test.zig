@@ -98,7 +98,7 @@ test "setCookie: attributes, domain, and names/values that would inject are refu
         try c.setCookie("sid", "abc", .{ .domain = "example.com", .max_age = 60 }),
     );
     // Spaces and UTF-8 in a value are fine (browsers accept them; apps store names).
-    _ = try c.setCookie("operator_name", "João Silva", .{});
+    _ = try c.setCookie("operator_name", "Zoë Smith", .{});
     try std.testing.expectError(error.InvalidCookie, c.setCookie("sid", "a; Domain=evil.example", .{}));
     try std.testing.expectError(error.InvalidCookie, c.setCookie("sid", "a\r\nSet-Cookie: x=1", .{}));
     try std.testing.expectError(error.InvalidCookie, c.setCookie("s id", "a", .{}));
@@ -161,14 +161,14 @@ test "download: the whole response, headers exactly once" {
     var ctx = try makeCtx(arena_state.allocator(), &.{});
     const bytes = "PK\x03\x04 not really a workbook";
 
-    const res = try ctx.download(bytes, .{ .filename = "Relatório.xlsx", .content_type = context_mod.content_types.xlsx });
+    const res = try ctx.download(bytes, .{ .filename = "Résumé.xlsx", .content_type = context_mod.content_types.xlsx });
     try std.testing.expectEqual(std.http.Status.ok, res.status);
     // The body is the caller's bytes, not a copy.
     try std.testing.expect(res.body.?.ptr == bytes.ptr and res.body.?.len == bytes.len);
     try std.testing.expectEqualStrings("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", res.content_type);
     try std.testing.expectEqual(@as(usize, 2), res.headers.len);
     try std.testing.expectEqualStrings("Content-Disposition", res.headers[0][0]);
-    try std.testing.expectEqualStrings("attachment; filename=\"Relatorio.xlsx\"; filename*=UTF-8''Relat%C3%B3rio.xlsx", res.headers[0][1]);
+    try std.testing.expectEqualStrings("attachment; filename=\"Resume.xlsx\"; filename*=UTF-8''R%C3%A9sum%C3%A9.xlsx", res.headers[0][1]);
     try std.testing.expectEqualStrings("X-Content-Type-Options", res.headers[1][0]);
     try std.testing.expectEqualStrings("nosniff", res.headers[1][1]);
     // Content-Type and Content-Length are written by the server, once:
@@ -203,7 +203,7 @@ test "download: running out of memory leaks nothing" {
             var arena_state: std.heap.ArenaAllocator = .init(gpa);
             defer arena_state.deinit();
             var ctx = try makeCtx(arena_state.allocator(), &.{});
-            _ = try ctx.download("bytes", .{ .filename = "Relatório \"x\".csv", .content_type = context_mod.content_types.csv, .headers = &.{.{ "Cache-Control", "no-store" }} });
+            _ = try ctx.download("bytes", .{ .filename = "Résumé \"x\".csv", .content_type = context_mod.content_types.csv, .headers = &.{.{ "Cache-Control", "no-store" }} });
         }
     };
     try std.testing.checkAllAllocationFailures(std.testing.allocator, Run.run, .{});
@@ -214,17 +214,17 @@ test "setCookie with .encode: any text is a valid value, cookieDecoded reads it 
     defer arena.deinit();
     const a = arena.allocator();
     var c = cookieCtx(a);
-    try std.testing.expectError(error.InvalidCookie, c.setCookie("author", "Zé; da \"Silva\"", .{}));
+    try std.testing.expectError(error.InvalidCookie, c.setCookie("author", "Zoë; of \"York\"", .{}));
     try std.testing.expectEqualStrings(
-        "author=Z%C3%A9%3B%20da%20%22Silva%22; Path=/; SameSite=Lax; HttpOnly; Secure",
-        try c.setCookie("author", "Zé; da \"Silva\"", .{ .encode = true }),
+        "author=Zo%C3%AB%3B%20of%20%22York%22; Path=/; SameSite=Lax; HttpOnly; Secure",
+        try c.setCookie("author", "Zoë; of \"York\"", .{ .encode = true }),
     );
     const opts = try c.withCookie("author", "a b", .{ .encode = true });
     try std.testing.expectEqualStrings("author=a%20b; Path=/; SameSite=Lax; HttpOnly; Secure", opts.headers[0][1]);
 
-    var reader = try makeCtx(a, &.{.{ "Cookie", "sid=abc; author=Z%C3%A9%3B%20da%20%22Silva%22; plain=a+b" }});
-    try std.testing.expectEqualStrings("Zé; da \"Silva\"", reader.cookieDecoded("author").?);
-    try std.testing.expectEqualStrings("Z%C3%A9%3B%20da%20%22Silva%22", reader.cookie("author").?);
+    var reader = try makeCtx(a, &.{.{ "Cookie", "sid=abc; author=Zo%C3%AB%3B%20of%20%22York%22; plain=a+b" }});
+    try std.testing.expectEqualStrings("Zoë; of \"York\"", reader.cookieDecoded("author").?);
+    try std.testing.expectEqualStrings("Zo%C3%AB%3B%20of%20%22York%22", reader.cookie("author").?);
     try std.testing.expectEqualStrings("a+b", reader.cookieDecoded("plain").?);
     try std.testing.expect(reader.cookieDecoded("missing") == null);
 }
@@ -234,12 +234,12 @@ test "redirectWith: 303 by default, keeps headers and cookies, another 3xx is ke
     defer arena.deinit();
     var c = cookieCtx(arena.allocator());
 
-    const res = try c.redirectWith("/posts/5", try c.withCookie("author", "Ana", .{}));
+    const res = try c.redirectWith("/posts/5", try c.withCookie("author", "Ann", .{}));
     try std.testing.expectEqual(std.http.Status.see_other, res.status);
     try std.testing.expectEqualStrings("Location", res.headers[0][0]);
     try std.testing.expectEqualStrings("/posts/5", res.headers[0][1]);
     try std.testing.expectEqualStrings("Set-Cookie", res.headers[1][0]);
-    try std.testing.expect(std.mem.startsWith(u8, res.headers[1][1], "author=Ana;"));
+    try std.testing.expect(std.mem.startsWith(u8, res.headers[1][1], "author=Ann;"));
 
     const moved = try c.redirectWith("/new", .{ .status = .moved_permanently });
     try std.testing.expectEqual(std.http.Status.moved_permanently, moved.status);

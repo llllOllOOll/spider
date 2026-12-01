@@ -453,8 +453,8 @@ pub const Router = struct {
             if (node.children.get(segment)) |child| {
                 node = child;
             } else if (node.param_child) |child| {
-                // The value as the client meant it: "Ana%20Ribeiro" is
-                // "Ana Ribeiro", and "a%2Fb" is "a/b" in one segment.
+                // The value as the client meant it: "Ann%20Reed" is
+                // "Ann Reed", and "a%2Fb" is "a/b" in one segment.
                 const value = if (std.mem.indexOfScalar(u8, segment, '%') == null)
                     try allocator.dupe(u8, segment)
                 else decoded: {

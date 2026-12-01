@@ -13,7 +13,7 @@ const demo_sql =
     \\       2147483647 AS i, CAST(-9007199254740993 AS bigint) AS bi,
     \\       CAST(1.5 AS real) AS r, CAST(3.14159265358979 AS float) AS f,
     \\       CAST(-12345.6789 AS decimal(18,4)) AS dec, CAST(42.4242 AS money) AS m,
-    \\       N'ação ✓ 😀' AS nv, CAST('café' AS varchar(10)) AS v, CAST(NULL AS int) AS nul,
+    \\       N'façade ✓ 😀' AS nv, CAST('café' AS varchar(10)) AS v, CAST(NULL AS int) AS nul,
     \\       CAST('2024-02-29' AS date) AS d, CAST('13:45:30.1234567' AS time(7)) AS t,
     \\       CAST('2024-02-29 13:45:30.123' AS datetime) AS dt,
     \\       CAST('2024-02-29 13:45:30.1234567' AS datetime2(7)) AS dt2,

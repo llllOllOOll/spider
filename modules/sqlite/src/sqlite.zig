@@ -603,7 +603,7 @@ test "mapRow - a field with no column, or a NULL into a field that cannot hold o
     const a = arena.allocator();
 
     try queryExecute(void, a, "CREATE TEMP TABLE map_t (id INTEGER, name TEXT)");
-    try queryExecute(void, a, "INSERT INTO map_t VALUES (1, 'ana'), (2, NULL)");
+    try queryExecute(void, a, "INSERT INTO map_t VALUES (1, 'ann'), (2, NULL)");
 
     // A typo in the SELECT, or a column that was renamed: not a silent 0.
     const Wrong = struct { id: i64, nmae: []const u8 };
@@ -617,7 +617,7 @@ test "mapRow - a field with no column, or a NULL into a field that cannot hold o
     // What says "this may be absent": an optional, or a default.
     const Loose = struct { id: i64, name: ?[]const u8, extra: ?i64, role: []const u8 = "user", n: i64 = 7 };
     const rows = try query(Loose, a, "SELECT id, name, NULL AS n FROM map_t ORDER BY id", .{});
-    try std.testing.expectEqualStrings("ana", rows[0].name.?);
+    try std.testing.expectEqualStrings("ann", rows[0].name.?);
     try std.testing.expect(rows[1].name == null);
     try std.testing.expect(rows[0].extra == null);
     try std.testing.expectEqualStrings("user", rows[0].role);

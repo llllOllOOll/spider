@@ -22,7 +22,7 @@ const std = @import("std");
 /// panics at startup, naming the route and the parameter). Integers are
 /// read in base 10; an enum by its tag name (`/reports/weekly` for
 /// `enum { daily, weekly }`); a `[]const u8` is the segment
-/// percent-decoded (`Ana%20Ribeiro` is "Ana Ribeiro").
+/// percent-decoded (`Ann%20Reed` is "Ann Reed").
 pub fn Path(comptime T: type, comptime name: []const u8) type {
     switch (@typeInfo(T)) {
         .int, .@"enum" => {},

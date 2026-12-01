@@ -230,11 +230,11 @@ test "a token names its user, to whoever has the secret" {
     const a = arena.allocator();
     const far = nowSeconds(t.io) + 3600;
 
-    const signed = try sign(a, "k1", .{ .id = "42", .email = "ana@example.com", .name = "Ana \"A\" Ribeiro", .roles = &.{ "admin", "editor" } }, far);
+    const signed = try sign(a, "k1", .{ .id = "42", .email = "ann@example.com", .name = "Ann \"A\" Reed", .roles = &.{ "admin", "editor" } }, far);
     const user = try verify(a, t.io, "k1", signed);
     try t.expectEqualStrings("42", user.id);
-    try t.expectEqualStrings("ana@example.com", user.email);
-    try t.expectEqualStrings("Ana \"A\" Ribeiro", user.name);
+    try t.expectEqualStrings("ann@example.com", user.email);
+    try t.expectEqualStrings("Ann \"A\" Reed", user.name);
     try t.expectEqual(@as(usize, 2), user.roles.len);
     try t.expectEqualStrings("editor", user.roles[1]);
 

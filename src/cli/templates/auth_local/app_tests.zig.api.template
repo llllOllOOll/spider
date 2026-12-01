@@ -29,26 +29,26 @@ test "auth: a route that needs a login answers 401 without a token" {
 test "auth: creating an account answers a token that identifies it" {
     const app = try spider.testing.start(run);
     var buf: [1024]u8 = undefined;
-    const authorization = try signUp(app, &buf, "Ana Ribeiro", "Ana@Example.com");
+    const authorization = try signUp(app, &buf, "Ann Reed", "Ann@Example.com");
 
     var me = try app.request(.{ .target = "/auth/me", .headers = &.{authorization} });
     defer me.deinit();
     try me.expectStatus(200);
-    try me.expectContains("\"name\":\"Ana Ribeiro\"");
-    try me.expectContains("\"email\":\"ana@example.com\"");
+    try me.expectContains("\"name\":\"Ann Reed\"");
+    try me.expectContains("\"email\":\"ann@example.com\"");
 }
 
 test "auth: a registration with a problem says what it is" {
     const app = try spider.testing.start(run);
 
-    var short = try app.postJson("/auth/register", "{\"name\":\"Bia\",\"email\":\"bia@example.com\",\"password\":\"short\"}");
+    var short = try app.postJson("/auth/register", "{\"name\":\"Bea\",\"email\":\"bea@example.com\",\"password\":\"short\"}");
     defer short.deinit();
     try short.expectStatus(422);
     try short.expectContains("Use a password of at least 8 characters.");
 
     var buf: [1024]u8 = undefined;
-    _ = try signUp(app, &buf, "Caio", "caio@example.com");
-    var twice = try app.postJson("/auth/register", "{\"name\":\"Caio\",\"email\":\"caio@example.com\",\"password\":\"another password\"}");
+    _ = try signUp(app, &buf, "Carl", "carl@example.com");
+    var twice = try app.postJson("/auth/register", "{\"name\":\"Carl\",\"email\":\"carl@example.com\",\"password\":\"another password\"}");
     defer twice.deinit();
     try twice.expectStatus(409);
 }
@@ -56,9 +56,9 @@ test "auth: a registration with a problem says what it is" {
 test "auth: logging in needs the right password" {
     const app = try spider.testing.start(run);
     var buf: [1024]u8 = undefined;
-    _ = try signUp(app, &buf, "Duda", "duda@example.com");
+    _ = try signUp(app, &buf, "Dora", "dora@example.com");
 
-    var wrong = try app.postJson("/auth/login", "{\"email\":\"duda@example.com\",\"password\":\"not the password\"}");
+    var wrong = try app.postJson("/auth/login", "{\"email\":\"dora@example.com\",\"password\":\"not the password\"}");
     defer wrong.deinit();
     try wrong.expectStatus(401);
     try std.testing.expect(tokenIn(wrong.body) == null);
@@ -67,7 +67,7 @@ test "auth: logging in needs the right password" {
     defer nobody.deinit();
     try nobody.expectStatus(401);
 
-    var right = try app.postJson("/auth/login", "{\"email\":\"DUDA@example.com\",\"password\":\"a good password\"}");
+    var right = try app.postJson("/auth/login", "{\"email\":\"DORA@example.com\",\"password\":\"a good password\"}");
     defer right.deinit();
     try right.expectStatus(200);
     try std.testing.expect(tokenIn(right.body).?.len > 0);

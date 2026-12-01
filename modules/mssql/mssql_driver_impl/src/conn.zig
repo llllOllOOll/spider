@@ -243,7 +243,7 @@ pub const Conn = struct {
     }
 
     /// `query` with parameters `@p1`, `@p2`... taken from a tuple:
-    /// `conn.queryArgs("SELECT * FROM t WHERE id = @p1 AND nome = @p2", .{ 42, "Ana" })`.
+    /// `conn.queryArgs("SELECT * FROM t WHERE id = @p1 AND name = @p2", .{ 42, "Ann" })`.
     /// Integers, floats, bools, strings, null and optionals convert; pass a
     /// `Param` for anything else (`.{ .bytes = ... }`).
     pub fn queryArgs(self: *Conn, sql: []const u8, args: anytype) !Rows {

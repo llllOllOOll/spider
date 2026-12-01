@@ -357,9 +357,9 @@ return c.text("Hello", .{});
 return c.html("<h1>Hello</h1>", .{});
 return c.view("users/index", .{ .users = users }, .{});          // a view by name
 return c.viewFragment("users/index", "UserRow", data, .{});     // one component (htmx partial)
-return c.render("<p>{ name }</p>", .{ .name = "Ana" }, .{});    // a template string
+return c.render("<p>{ name }</p>", .{ .name = "Ann" }, .{});    // a template string
 return c.redirect("/login");
-return c.download(bytes, .{ .filename = "relatório.csv", .content_type = spider.content_types.csv }); // a file
+return c.download(bytes, .{ .filename = "résumé.csv", .content_type = spider.content_types.csv }); // a file
 return error.NotFound;                                           // → 404 (onError / default mapping)
 ```
 
@@ -396,7 +396,7 @@ Errors map to statuses by default: `NotFound` 404, `Unauthorized` 401,
 ```zig
 const id = c.params.get("id");            // path param (or a spider.Path parameter)
 const page = c.query("page");             // query string value (not percent-decoded)
-const q = c.queryDecoded("q");            // decoded once like a form field: "Jo%C3%A3o+Silva" → "João Silva"
+const q = c.queryDecoded("q");            // decoded once like a form field: "Zo%C3%AB+Smith" → "Zoë Smith"
 const auth = c.header("Authorization");
 const token = c.cookie("session");
 const input = try c.bodyJson(Input);      // JSON body
@@ -662,7 +662,7 @@ The active organization's role (Clerk `o.rol` / `org_role`) feeds `.org_roles`.
 ```zig
 const secret = spider.env.getOr("JWT_SECRET", "");
 const token = try spider.auth.jwtSign(c.arena, .{
-    .sub = 42, .email = "a@b.c", .name = "Ana", .exp = now + 3600, // spider.auth.Claims
+    .sub = 42, .email = "a@b.c", .name = "Ann", .exp = now + 3600, // spider.auth.Claims
 }, secret);
 const claims = try spider.auth.jwtVerify(spider.auth.Claims, c.arena, c._io, token, secret);
 ```
@@ -949,7 +949,7 @@ several `;`-separated statements on one connection).
 ```zig
 var tx = try db.begin();
 defer tx.rollback(); // no-op after commit
-_ = try tx.query(void, c.arena, "INSERT INTO accounts (name) VALUES ($1)", .{"Ana"});
+_ = try tx.query(void, c.arena, "INSERT INTO accounts (name) VALUES ($1)", .{"Ann"});
 try tx.commit();
 ```
 

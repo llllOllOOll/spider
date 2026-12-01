@@ -319,7 +319,7 @@ test "hostile part names are refused" {
         "C:\\workbook.xml",
         "xl/work\x00book.xml",
         "xl/work\nbook.xml",
-        "xl/planilha\xc3\xa7.xml",
+        "xl/sheet\xc3\xa7.xml",
         &@as([max_part_name_len + 1]u8, @splat('a')),
     };
     for (bad) |name| {

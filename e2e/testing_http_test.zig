@@ -70,18 +70,18 @@ test "testing.start: GET, with the route's params and the error handler" {
 test "testing.start: a form, the redirect it answers and the cookie it sets" {
     const app = try spider.testing.start(run);
 
-    var res = try app.postForm("/notes", .{ .title = "Hello", .author = "Zé; da Silva" });
+    var res = try app.postForm("/notes", .{ .title = "Hello", .author = "Zoë; of York" });
     defer res.deinit();
     try res.expectRedirect("/notes/1");
     try res.expectStatus(303);
     const author = res.cookie("author").?;
-    try std.testing.expectEqualStrings("Z%C3%A9%3B%20da%20Silva", author);
+    try std.testing.expectEqualStrings("Zo%C3%AB%3B%20of%20York", author);
 
     var buf: [128]u8 = undefined;
     const cookie = try std.fmt.bufPrint(&buf, "Cookie: author={s}", .{author});
     var page = try app.request(.{ .target = "/notes/1", .headers = &.{cookie} });
     defer page.deinit();
-    try page.expectContains("by Zé; da Silva");
+    try page.expectContains("by Zoë; of York");
 
     var invalid = try app.postForm("/notes", .{ .title = "", .author = "x" });
     defer invalid.deinit();

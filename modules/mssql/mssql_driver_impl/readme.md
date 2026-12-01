@@ -16,7 +16,7 @@ const conn = try mssql.Conn.connect(gpa, io, .{
 });
 defer conn.close();
 
-var rows = try conn.queryArgs("SELECT id, name FROM dbo.customers WHERE name LIKE @p1", .{"Ana%"});
+var rows = try conn.queryArgs("SELECT id, name FROM dbo.customers WHERE name LIKE @p1", .{"Ann%"});
 defer rows.deinit();
 while (try rows.next()) |row| std.debug.print("{f} {f}\n", .{ row[0], row[1] });
 ```

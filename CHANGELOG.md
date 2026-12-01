@@ -1091,8 +1091,8 @@ SQLite maps rows strictly; `useAt` matches whole path segments.
 - **A token not valid yet (`nbf`) in `api_mode`** gets the same JSON 401
   as the other refusals; it was the one answered in plain text.
 - **Breaking: a path parameter arrives percent-decoded.** `/users/:name`
-  asked as `/users/Ana%20Ribeiro` gave `Ana%20Ribeiro`; it now gives
-  `Ana Ribeiro`, and `a%2Fb` gives `a/b` (one value, not two segments).
+  asked as `/users/Ann%20Reed` gave `Ann%20Reed`; it now gives
+  `Ann Reed`, and `a%2Fb` gives `a/b` (one value, not two segments).
   Code that decoded the value itself must stop: decoding twice turns a
   literal `%41` into `A`.
 - **Breaking: a static file answers GET and HEAD only.** A POST, PUT or
@@ -1665,11 +1665,11 @@ app may notice" lists the differences in behaviour.
   provider answers map to `MailUnauthorized`, `MailRejected` and
   `MailDeliveryFailed`. Not a mail server; no SMTP and no attachments yet.
 - `c.queryDecoded(name)`: the query string value decoded once, with the same
-  rules as form fields (`+` → space, `%2B` → "+", `%C3%A3` → "ã"; an invalid
+  rules as form fields (`+` → space, `%2B` → "+", `%C3%AB` → "ë"; an invalid
   escape is kept as typed). `c.query(name)` is unchanged and still returns the
   raw value, as documented, so apps that decode it themselves are not
   decoded twice. Use `queryDecoded` for text a user typed: with `query`, a
-  search for "João Silva" arrived as "Jo%C3%A3o+Silva" (an app matched the
+  search for "Zoë Smith" arrived as "Zo%C3%AB+Smith" (an app matched the
   "20" of "%20" against the digits of a document number).
 
 ### Fixed

@@ -112,7 +112,7 @@ test "encodeQueryValue: keeps path, encodes query separators" {
 }
 
 test "decodeQueryValue: round-trips encodeQueryValue" {
-    const inputs = [_][]const u8{ "/", "/a?b=c&d=e", "/ç/ã?q=1+2", "/x#y", "" };
+    const inputs = [_][]const u8{ "/", "/a?b=c&d=e", "/é/ë?q=1+2", "/x#y", "" };
     for (inputs) |in| {
         const enc = try encodeQueryValue(t.allocator, in);
         defer t.allocator.free(enc);

@@ -214,7 +214,7 @@ const download_bytes: [512]u8 = blk: {
 
 fn downloadFile(c: *spider.Ctx) !spider.Response {
     // The name comes from the client, as in a real app: it is hostile here.
-    const name = c.queryDecoded("name") orelse "relatório.xlsx";
+    const name = c.queryDecoded("name") orelse "résumé.xlsx";
     return c.download(&download_bytes, .{ .filename = name, .content_type = spider.content_types.xlsx });
 }
 
@@ -428,9 +428,9 @@ test "queryDecoded: + is a space, %2B stays a plus, UTF-8 escapes decode once; q
     defer env.deinit();
     const port = try appPort(env.io());
     const cases = [_][2][]const u8{
-        .{ "/q/echo?q=Paulo+Ficks", "raw=[Paulo+Ficks] decoded=[Paulo Ficks]" },
+        .{ "/q/echo?q=Paul+Ficks", "raw=[Paul+Ficks] decoded=[Paul Ficks]" },
         .{ "/q/echo?q=%2B55%2075", "raw=[%2B55%2075] decoded=[+55 75]" },
-        .{ "/q/echo?q=Jo%C3%A3o", "raw=[Jo%C3%A3o] decoded=[Jo\u{e3}o]" },
+        .{ "/q/echo?q=Zo%C3%AB", "raw=[Zo%C3%AB] decoded=[Zo\u{eb}]" },
         .{ "/q/echo?q=%252F", "raw=[%252F] decoded=[%2F]" },
         .{ "/q/echo?q=100%", "raw=[100%] decoded=[100%]" },
         .{ "/q/echo?other=1", "raw=[-] decoded=[-]" },
@@ -455,7 +455,7 @@ test "download: the client gets the bytes, with each header once" {
     try std.testing.expectEqual(@as(usize, 1), res.headerCount("Content-Disposition"));
     try std.testing.expectEqualStrings("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", res.header("Content-Type").?);
     try std.testing.expectEqualStrings("512", res.header("Content-Length").?);
-    try std.testing.expectEqualStrings("attachment; filename=\"relatorio.xlsx\"; filename*=UTF-8''relat%C3%B3rio.xlsx", res.header("Content-Disposition").?);
+    try std.testing.expectEqualStrings("attachment; filename=\"resume.xlsx\"; filename*=UTF-8''r%C3%A9sum%C3%A9.xlsx", res.header("Content-Disposition").?);
     try std.testing.expectEqualStrings("nosniff", res.header("X-Content-Type-Options").?);
 
     // A name that tries to add a header and leave the folder: one header

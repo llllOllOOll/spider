@@ -381,9 +381,9 @@ test "guid order" {
 
 test "text" {
     const a = testing.allocator;
-    const s = try ansiToUtf8(a, @splat(0), "a\xe7\xe3o \x80");
+    const s = try ansiToUtf8(a, @splat(0), "fa\xe7ade \x80");
     defer a.free(s);
-    try testing.expectEqualStrings("ação €", s);
+    try testing.expectEqualStrings("façade €", s);
     const w = try utf8ToUtf16(a, "é😀");
     defer a.free(w);
     const back = try utf16ToUtf8(a, w);

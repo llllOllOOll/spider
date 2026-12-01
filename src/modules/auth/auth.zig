@@ -387,20 +387,20 @@ fn verifyInArena(alloc: std.mem.Allocator, token: []const u8) !void {
 
 test "jwtVerify: in an arena, running out of memory half way is OutOfMemory and leaves nothing" {
     const a = std.testing.allocator;
-    const wide = try jwtSign(a, WideClaims{ .sub = 7, .email = "ana@example.com", .name = "Ana", .locale = "en", .exp = 0 }, "secret");
+    const wide = try jwtSign(a, WideClaims{ .sub = 7, .email = "ann@example.com", .name = "Ann", .locale = "en", .exp = 0 }, "secret");
     defer a.free(wide);
     try std.testing.checkAllAllocationFailures(a, verifyInArena, .{wide});
 }
 
 test "jwtVerify: with a general-purpose allocator the caller frees each string" {
     const a = std.testing.allocator;
-    const token = try jwtSign(a, Claims{ .sub = 7, .email = "ana@example.com", .name = "Ana", .exp = 0 }, "secret");
+    const token = try jwtSign(a, Claims{ .sub = 7, .email = "ann@example.com", .name = "Ann", .exp = 0 }, "secret");
     defer a.free(token);
     const claims = try jwtVerify(Claims, a, std.testing.io, token, "secret");
     defer a.free(claims.email);
     defer a.free(claims.name);
     try std.testing.expectEqual(@as(i32, 7), claims.sub);
-    try std.testing.expectEqualStrings("ana@example.com", claims.email);
+    try std.testing.expectEqualStrings("ann@example.com", claims.email);
 }
 
 test "Auth.cookieFor / cookieCleared: the cookie the middleware reads, Secure as configured" {

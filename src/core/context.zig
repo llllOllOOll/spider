@@ -224,8 +224,8 @@ pub const Ctx = struct {
     /// handler allocates for its answer goes here; nothing is freed by hand.
     arena: std.mem.Allocator,
     /// The `:name` segments of the matched route: `c.params.get("id")`.
-    /// A value is percent-decoded: `/users/Ana%20Ribeiro` gives
-    /// "Ana Ribeiro", and `a%2Fb` is "a/b" in one segment.
+    /// A value is percent-decoded: `/users/Ann%20Reed` gives
+    /// "Ann Reed", and `a%2Fb` is "a/b" in one segment.
     /// Spider also keeps who the request is from here, under names that
     /// start with `_auth_`; read those with `userId`, `hasRole` and the
     /// like.
@@ -1042,7 +1042,7 @@ pub const Ctx = struct {
     }
 
     /// The query string value of `name` exactly as it came in the URL: NOT
-    /// percent-decoded (`?q=Jo%C3%A3o+Silva` gives "Jo%C3%A3o+Silva"). For
+    /// percent-decoded (`?q=Zo%C3%AB+Smith` gives "Zo%C3%AB+Smith"). For
     /// text a user typed (a search box, a name) use `queryDecoded`. Null
     /// when the name is not there or has no `=`; when it is repeated, the
     /// first one.
@@ -1051,7 +1051,7 @@ pub const Ctx = struct {
     }
 
     /// The query string value of `name`, decoded once like a form field:
-    /// `+` → space, `%2B` → "+", `%C3%A3` → "ã"; an invalid escape is kept as
+    /// `+` → space, `%2B` → "+", `%C3%AB` → "ë"; an invalid escape is kept as
     /// typed. Don't decode the result again (a literal "%2F" would become
     /// "/"). Allocated in the request arena; on allocation failure the raw
     /// value is returned.
@@ -1570,14 +1570,14 @@ test "queryValue/decodeFormValue: lookup is raw, decoding follows form rules and
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const target = "/s?page=2&q=ZZ+Teste%2B1&flag&name=Jo%C3%A3o&bad=100%";
+    const target = "/s?page=2&q=ZZ+Test%2B1&flag&name=Zo%C3%AB&bad=100%";
     try std.testing.expectEqualStrings("2", queryValue(target, "page").?);
-    try std.testing.expectEqualStrings("ZZ+Teste%2B1", queryValue(target, "q").?);
+    try std.testing.expectEqualStrings("ZZ+Test%2B1", queryValue(target, "q").?);
     try std.testing.expect(queryValue(target, "flag") == null);
     try std.testing.expect(queryValue(target, "missing") == null);
     try std.testing.expect(queryValue("/s", "q") == null);
-    try std.testing.expectEqualStrings("ZZ Teste+1", try decodeFormValue(a, queryValue(target, "q").?));
-    try std.testing.expectEqualStrings("Jo\u{e3}o", try decodeFormValue(a, queryValue(target, "name").?));
+    try std.testing.expectEqualStrings("ZZ Test+1", try decodeFormValue(a, queryValue(target, "q").?));
+    try std.testing.expectEqualStrings("Zo\u{eb}", try decodeFormValue(a, queryValue(target, "name").?));
     try std.testing.expectEqualStrings("100%", try decodeFormValue(a, queryValue(target, "bad").?));
     // Once: an encoded percent stays encoded.
     try std.testing.expectEqualStrings("%2F", try decodeFormValue(a, "%252F"));

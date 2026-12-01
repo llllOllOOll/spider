@@ -572,7 +572,7 @@ test "statement cache: optional filters stay out of it (a generic plan would rea
         "SELECT * FROM t WHERE t.id = $1 /* spider:no-cache */",
         "SELECT * FROM t WHERE ($5 = 'all' OR state = $5)",
         "SELECT * FROM t WHERE (t.reporter_id = $1 OR $3 = true OR $5 = true)",
-        "SELECT * FROM t WHERE ($2::bool = false OR t.ativo)",
+        "SELECT * FROM t WHERE ($2::bool = false OR t.active)",
         "SELECT * FROM t WHERE ($1 = -1 OR t.n = $1)",
         "SELECT * FROM t WHERE ($3::text != 'restricted' OR m.role = 'admin')",
         "SELECT * FROM t WHERE ($3 <> '' OR t.x)",
@@ -2314,7 +2314,7 @@ fn setupErrTables(a: std.mem.Allocator) !void {
     try execRaw("DROP TABLE IF EXISTS spider_err_child; DROP TABLE IF EXISTS spider_err_parent");
     try execRaw("CREATE TABLE spider_err_parent (id integer PRIMARY KEY, email text UNIQUE, qty integer NOT NULL DEFAULT 0 CHECK (qty >= 0), code varchar(3))");
     try execRaw("CREATE TABLE spider_err_child (id integer PRIMARY KEY, parent_id integer NOT NULL REFERENCES spider_err_parent(id))");
-    try query(void, std.testing.allocator, "INSERT INTO spider_err_parent (id, email) VALUES (1, 'ana@example.com')", .{});
+    try query(void, std.testing.allocator, "INSERT INTO spider_err_parent (id, email) VALUES (1, 'ann@example.com')", .{});
 }
 
 fn dropErrTables() void {
@@ -2331,12 +2331,12 @@ test "typed errors: SQLSTATE classes map to specific errors, lastError has the d
     defer dropErrTables();
 
     // 23505
-    try std.testing.expectError(error.UniqueViolation, query(void, a, "INSERT INTO spider_err_parent (id, email) VALUES (2, 'ana@example.com')", .{}));
+    try std.testing.expectError(error.UniqueViolation, query(void, a, "INSERT INTO spider_err_parent (id, email) VALUES (2, 'ann@example.com')", .{}));
     const info = lastError().?;
     try std.testing.expectEqualStrings("23505", info.code);
     try std.testing.expectEqualStrings("spider_err_parent_email_key", info.constraint.?);
     try std.testing.expectEqualStrings("spider_err_parent", info.table.?);
-    try std.testing.expect(std.mem.indexOf(u8, info.detail.?, "ana@example.com") != null);
+    try std.testing.expect(std.mem.indexOf(u8, info.detail.?, "ann@example.com") != null);
 
     // 23503, 23502, 23514
     try std.testing.expectError(error.ForeignKeyViolation, query(void, a, "INSERT INTO spider_err_child VALUES (1, 999)", .{}));
@@ -2377,7 +2377,7 @@ test "typed errors: RAISE EXCEPTION from a trigger, and inside a transaction" {
 
     var tx = try begin();
     defer tx.rollback();
-    try std.testing.expectError(error.UniqueViolation, tx.query(void, a, "INSERT INTO spider_err_parent (id, email) VALUES (9, 'ana@example.com')", .{}));
+    try std.testing.expectError(error.UniqueViolation, tx.query(void, a, "INSERT INTO spider_err_parent (id, email) VALUES (9, 'ann@example.com')", .{}));
     try std.testing.expectError(error.TransactionAborted, tx.query(void, a, "SELECT 1", .{}));
 }
 
@@ -2541,8 +2541,8 @@ test "array: a list of values for ANY($1), and a plain slice does the same" {
     try std.testing.expectEqual(@as(i64, 2), try query(i64, a, sql, .{array(i32, &ids)}));
     try std.testing.expectEqual(@as(i64, 2), try query(i64, a, sql, .{@as([]const i32, &ids)}));
 
-    const names = [_][]const u8{ "ana", "bia" };
-    const text_sql = "SELECT count(*) FROM (VALUES ('ana'), ('caio')) AS t(name) WHERE name = ANY($1)";
+    const names = [_][]const u8{ "ann", "bea" };
+    const text_sql = "SELECT count(*) FROM (VALUES ('ann'), ('carl')) AS t(name) WHERE name = ANY($1)";
     try std.testing.expectEqual(@as(i64, 1), try query(i64, a, text_sql, .{array([]const u8, &names)}));
 }
 

@@ -12,7 +12,7 @@ var ana_hash: []const u8 = "";
 
 fn login(c: *spider.Ctx) !spider.Response {
     const form = try c.parseForm(Login);
-    const known = std.mem.eql(u8, form.email, "ana@example.com");
+    const known = std.mem.eql(u8, form.email, "ann@example.com");
     const stored = if (known) ana_hash else spider.password.decoy;
     if (!spider.password.verify(c, stored, form.password) or !known) {
         return c.text("Wrong email or password.", .{ .status = .unprocessable_entity });
@@ -20,7 +20,7 @@ fn login(c: *spider.Ctx) !spider.Response {
     return c.redirectWith("/me", try spider.session.start(c, .{
         .id = "7",
         .email = form.email,
-        .name = "Ana Ribeiro",
+        .name = "Ann Reed",
         .roles = &.{"editor"},
     }));
 }
@@ -101,7 +101,7 @@ test "session: without one, public routes answer and the rest answer 401" {
 test "session: the right password logs in, and the cookie identifies the user" {
     const app = try spider.testing.start(run);
 
-    var wrong = try app.postForm("/login", .{ .email = "ana@example.com", .password = "open sesame 43" });
+    var wrong = try app.postForm("/login", .{ .email = "ann@example.com", .password = "open sesame 43" });
     defer wrong.deinit();
     try wrong.expectStatus(422);
     try std.testing.expect(wrong.cookie("session") == null);
@@ -110,7 +110,7 @@ test "session: the right password logs in, and the cookie identifies the user" {
     defer nobody.deinit();
     try nobody.expectStatus(422);
 
-    var ok = try app.postForm("/login", .{ .email = "ana@example.com", .password = "open sesame 42" });
+    var ok = try app.postForm("/login", .{ .email = "ann@example.com", .password = "open sesame 42" });
     defer ok.deinit();
     try ok.expectRedirect("/me");
     const set_cookie = ok.header("Set-Cookie").?;
@@ -125,14 +125,14 @@ test "session: the right password logs in, and the cookie identifies the user" {
     var mine = try app.request(.{ .target = "/me", .headers = &.{cookie} });
     defer mine.deinit();
     try mine.expectStatus(200);
-    try mine.expectContains("id=7 name=Ana Ribeiro email=ana@example.com editor=true");
+    try mine.expectContains("id=7 name=Ann Reed email=ann@example.com editor=true");
 
     // The same visitor, without repeating the cookie on every request.
-    const ana = app.with(&.{cookie});
-    var again = try ana.get("/me");
+    const ann = app.with(&.{cookie});
+    var again = try ann.get("/me");
     defer again.deinit();
     try again.expectContains("id=7");
-    var out = try ana.postForm("/logout", .{});
+    var out = try ann.postForm("/logout", .{});
     defer out.deinit();
     try out.expectRedirect("/");
 
@@ -152,7 +152,7 @@ test "session: the right password logs in, and the cookie identifies the user" {
 
 test "session: a tampered cookie is no session" {
     const app = try spider.testing.start(run);
-    var ok = try app.postForm("/login", .{ .email = "ana@example.com", .password = "open sesame 42" });
+    var ok = try app.postForm("/login", .{ .email = "ann@example.com", .password = "open sesame 42" });
     defer ok.deinit();
 
     var buf: [1024]u8 = undefined;
@@ -171,7 +171,7 @@ test "session: a tampered cookie is no session" {
 
 test "session: logging out empties the cookie" {
     const app = try spider.testing.start(run);
-    var ok = try app.postForm("/login", .{ .email = "ana@example.com", .password = "open sesame 42" });
+    var ok = try app.postForm("/login", .{ .email = "ann@example.com", .password = "open sesame 42" });
     defer ok.deinit();
     var buf: [1024]u8 = undefined;
     const cookie = try cookieHeader(&buf, ok);
@@ -206,7 +206,7 @@ test "session: an API sends the token in the Authorization header" {
 
     // A header that is no token of ours next to a good cookie: the cookie
     // is what identifies the visitor.
-    var signed_in = try app.postForm("/login", .{ .email = "ana@example.com", .password = "open sesame 42" });
+    var signed_in = try app.postForm("/login", .{ .email = "ann@example.com", .password = "open sesame 42" });
     defer signed_in.deinit();
     try signed_in.expectRedirect("/me");
     var cookie_buf: [1024]u8 = undefined;

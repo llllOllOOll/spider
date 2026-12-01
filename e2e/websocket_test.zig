@@ -193,32 +193,32 @@ test "websocket: a frame with a reserved opcode ends that connection, not the se
 
 test "websocket: joinUser puts the connection on the user's channel, and it stays there" {
     const app = try spider.testing.start(run);
-    var ana: Client = undefined;
-    try ana.open(std.testing.io, app.port);
-    defer ana.close();
+    var ann: Client = undefined;
+    try ann.open(std.testing.io, app.port);
+    defer ann.close();
     var other: Client = undefined;
     try other.open(std.testing.io, app.port);
     defer other.close();
 
-    try ana.sendText("join:7");
-    try ana.expectText("joined");
+    try ann.sendText("join:7");
+    try ann.expectText("joined");
 
     // Some traffic in between: the channel name must not live in memory
     // the handler's next calls reuse.
-    try ana.sendText("one");
-    try ana.expectText("one");
-    try ana.sendText("two");
-    try ana.expectText("two");
+    try ann.sendText("one");
+    try ann.expectText("one");
+    try ann.sendText("two");
+    try ann.expectText("two");
 
     try other.sendText("tell:7:for you");
-    try ana.expectText("for you");
+    try ann.expectText("for you");
 
     // Nobody else is on that channel.
-    try other.sendText("tell:8:not for ana");
+    try other.sendText("tell:8:not for ann");
     try other.sendText("ping me");
     try other.expectText("ping me");
-    try ana.sendText("three");
-    try ana.expectText("three");
+    try ann.sendText("three");
+    try ann.expectText("three");
 }
 
 /// Reads `count` frames and throws them away.
@@ -228,16 +228,16 @@ fn drain(client: *Client, count: usize) void {
 
 test "websocket: a handler's own send and a broadcast from another connection never mix their bytes" {
     const app = try spider.testing.start(run);
-    var ana: Client = undefined;
-    try ana.open(std.testing.io, app.port);
-    defer ana.close();
+    var ann: Client = undefined;
+    try ann.open(std.testing.io, app.port);
+    defer ann.close();
     var other: Client = undefined;
     try other.open(std.testing.io, app.port);
     defer other.close();
 
-    // Both start writing to ana's socket at once: her handler with send(),
+    // Both start writing to ann's socket at once: her handler with send(),
     // the other connection's handler with broadcast().
-    try ana.sendText("flood");
+    try ann.sendText("flood");
     try other.sendText("shout");
 
     // The broadcast goes to the other connection too. Someone has to read
@@ -248,7 +248,7 @@ test "websocket: a handler's own send and a broadcast from another connection ne
     var from_send: usize = 0;
     var from_broadcast: usize = 0;
     while (from_send < flood_count or from_broadcast < flood_count) {
-        const frame = try ana.next();
+        const frame = try ann.next();
         // Every frame is whole: a text frame of one letter, start to end.
         try std.testing.expectEqual(@as(u8, 0x1), frame.opcode);
         try std.testing.expectEqual(@as(usize, flood_size), frame.payload.len);

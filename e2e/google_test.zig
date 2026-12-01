@@ -36,9 +36,9 @@ fn idpUserinfo(c: *spider.Ctx) !spider.Response {
     if (!std.mem.eql(u8, auth, "Bearer token-1")) return c.json(.{ .@"error" = "invalid_token" }, .{ .status = .unauthorized });
     return c.json(.{
         .id = "1001",
-        .email = "ana@example.com",
-        .name = "Ana Ribeiro",
-        .picture = "https://example.com/ana.png",
+        .email = "ann@example.com",
+        .name = "Ann Reed",
+        .picture = "https://example.com/ann.png",
         .verified_email = true,
     }, .{});
 }
@@ -163,7 +163,7 @@ test "google callback: the right state and a good code give the profile" {
     const target = try std.fmt.allocPrint(a, "/auth/google/callback?code=good-code&state={s}", .{started_login.state});
     const res = try h.request(std.testing.io, a, app_port, target, .{ .headers = &.{started_login.cookie_line} });
     try std.testing.expectEqual(@as(u16, 200), res.status);
-    try std.testing.expectEqualStrings("1001|ana@example.com|Ana Ribeiro|https://example.com/ana.png", res.body);
+    try std.testing.expectEqualStrings("1001|ann@example.com|Ann Reed|https://example.com/ann.png", res.body);
 
     // clearState: the same cookie, emptied and expired.
     const cleared = res.header("Set-Cookie").?;

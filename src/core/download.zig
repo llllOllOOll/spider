@@ -220,9 +220,9 @@ test "quotes, line breaks and control characters cannot reach the header" {
 test "paths are reduced to their last part" {
     try expectDisposition("attachment; filename=\"passwd\"", "../../etc/passwd");
     try expectDisposition("attachment; filename=\"boot.ini\"", "..\\..\\boot.ini");
-    try expectDisposition("attachment; filename=\"planilha.xlsx\"", "C:\\Users\\fulano\\planilha.xlsx");
+    try expectDisposition("attachment; filename=\"sheet.xlsx\"", "C:\\Users\\someone\\sheet.xlsx");
     try expectDisposition("attachment; filename=\"htaccess\"", ".htaccess");
-    try expectDisposition("attachment; filename=\"nome\"", " . nome . ");
+    try expectDisposition("attachment; filename=\"name\"", " . name . ");
 }
 
 test "nothing usable left: the default name" {
@@ -267,7 +267,7 @@ test "content types: one line, printable, type/subtype" {
 test "running out of memory leaks nothing" {
     const Run = struct {
         fn run(gpa: std.mem.Allocator) !void {
-            const got = try contentDisposition(gpa, "Relatório \"final\" 🎉.xlsx", .attachment);
+            const got = try contentDisposition(gpa, "Résumé \"final\" 🎉.xlsx", .attachment);
             gpa.free(got);
         }
     };

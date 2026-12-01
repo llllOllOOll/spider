@@ -63,15 +63,15 @@ test "equal texts share an id, in first-seen order" {
     try testing.expectEqual(@as(u32, 1), try table.intern(arena, "No"));
     try testing.expectEqual(@as(u32, 0), try table.intern(arena, "Yes"));
     try testing.expectEqual(@as(u32, 2), try table.intern(arena, ""));
-    try testing.expectEqual(@as(u32, 3), try table.intern(arena, "sim"));
+    try testing.expectEqual(@as(u32, 3), try table.intern(arena, "yes"));
     try testing.expectEqual(@as(usize, 4), table.count());
     try testing.expectEqualStrings("No", table.get(1));
 
     // The table keeps its own copy.
-    var buffer: [4]u8 = "Nulo".*;
+    var buffer: [4]u8 = "None".*;
     const id = try table.intern(arena, &buffer);
     buffer[0] = 'X';
-    try testing.expectEqualStrings("Nulo", table.get(id));
+    try testing.expectEqualStrings("None", table.get(id));
 }
 
 test "sharedStrings.xml" {

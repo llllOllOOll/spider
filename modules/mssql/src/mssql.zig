@@ -428,7 +428,7 @@ noinline fn reportMappingIssue(err: MappingError, type_name: []const u8, field: 
 
 /// The column of each field of `T`: the one with the field's name, or else
 /// the one whose name differs only in letter case (SQL Server compares
-/// names without case, so `Nome` and `nome` are the same column).
+/// names without case, so `Name` and `name` are the same column).
 fn ColumnIndexes(comptime T: type) type {
     return [@typeInfo(T).@"struct".field_names.len]?usize;
 }

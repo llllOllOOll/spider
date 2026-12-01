@@ -51,7 +51,7 @@ const Data = struct {
     false_text: []const u8 = "false",
     zero: u32 = 0,
     books: []const Book = &books,
-    names: []const []const u8 = &.{ "ana", "bia", "cid" },
+    names: []const []const u8 = &.{ "ann", "bea", "cid" },
     with_len: struct { len: u32 = 42 } = .{},
     shelves: []const Shelf = &.{
         .{ .name = "fiction", .books = &books },

@@ -1820,8 +1820,8 @@ fn buildAndWrite(gpa: std.mem.Allocator) !void {
     try extra.mergeCells(.{ .first_row = 0, .first_col = 0, .last_row = 0, .last_col = 3 });
     try extra.setRowHeight(0, 30);
     try extra.setRowHeight(4, 18);
-    try extra.setLink(0, 0, "https://exemplo.com.br");
-    try extra.setLink(2, 1, "mailto:fulano@exemplo.com.br");
+    try extra.setLink(0, 0, "https://sample.example");
+    try extra.setLink(2, 1, "mailto:taylor@sample.example");
     try extra.setPageSetup(.{ .orientation = .landscape });
     try extra.setPrintTitleRows(0, 0);
     try extra.setZoom(80);
@@ -1848,9 +1848,9 @@ test "the caller's buffers are not kept" {
     const wb = try Workbook.init(testing.allocator);
     defer wb.deinit();
 
-    var name: [5]u8 = "Dados".*;
+    var name: [5]u8 = "Pages".*;
     const sheet = try wb.addSheet(&name);
-    var text: [5]u8 = "texto".*;
+    var text: [5]u8 = "hello".*;
     try sheet.set(0, 0, .{ .text = &text });
     var formula: [5]u8 = "A1+B1".*;
     try sheet.set(0, 1, .{ .formula = &formula });
@@ -1864,8 +1864,8 @@ test "the caller's buffers are not kept" {
     var recorder: Recorder = .init();
     defer recorder.deinit();
     try wb.writeToPackager(recorder.packager());
-    try testing.expect(std.mem.indexOf(u8, recorder.part("xl/workbook.xml").?, "name=\"Dados\"") != null);
-    try testing.expect(std.mem.indexOf(u8, recorder.part("xl/sharedStrings.xml").?, "<t>texto</t>") != null);
+    try testing.expect(std.mem.indexOf(u8, recorder.part("xl/workbook.xml").?, "name=\"Pages\"") != null);
+    try testing.expect(std.mem.indexOf(u8, recorder.part("xl/sharedStrings.xml").?, "<t>hello</t>") != null);
     try testing.expect(std.mem.indexOf(u8, recorder.part("xl/worksheets/sheet1.xml").?, "<f>A1+B1</f>") != null);
     try testing.expect(std.mem.indexOf(u8, recorder.part("xl/styles.xml").?, "formatCode=\"0.00\"") != null);
 }
@@ -1947,12 +1947,12 @@ test "real data: text with spaces at the edges and doubled inside is kept as typ
     const wb = try Workbook.init(testing.allocator);
     defer wb.deinit();
     const sheet = try wb.addSheet("S");
-    try sheet.setRow(0, 0, &.{ .{ .text = "Fulano de Tal " }, .{ .text = " A" }, .{ .text = "Rua  das  Flores" } }, .{});
+    try sheet.setRow(0, 0, &.{ .{ .text = "Taylor A Roe " }, .{ .text = " A" }, .{ .text = "Rose  Garden  Road" } }, .{});
     var recorder = try record(wb);
     defer recorder.deinit();
-    try testing.expect(std.mem.indexOf(u8, recorder.part("xl/sharedStrings.xml").?, "<si><t xml:space=\"preserve\">Fulano de Tal </t></si>" ++
+    try testing.expect(std.mem.indexOf(u8, recorder.part("xl/sharedStrings.xml").?, "<si><t xml:space=\"preserve\">Taylor A Roe </t></si>" ++
         "<si><t xml:space=\"preserve\"> A</t></si>" ++
-        "<si><t>Rua  das  Flores</t></si>") != null);
+        "<si><t>Rose  Garden  Road</t></si>") != null);
 }
 
 test "real data: several lines in one cell" {
@@ -2044,10 +2044,10 @@ test "real data: a title above the header, the filter starting on the third row,
     const wb = try Workbook.init(testing.allocator);
     defer wb.deinit();
     const sheet = try wb.addSheet("S");
-    try sheet.setStyled(1, 0, .{ .text = "Cadastro" }, .{ .bold = true, .h_align = .center });
+    try sheet.setStyled(1, 0, .{ .text = "Register" }, .{ .bold = true, .h_align = .center });
     try sheet.mergeCells(.{ .first_row = 1, .first_col = 0, .last_row = 1, .last_col = 2 });
     try sheet.setRow(2, 0, &.{ .{ .text = "Block" }, .{ .text = "Lot" }, .{ .text = "Name" } }, .{ .bold = true });
-    try sheet.setRow(3, 0, &.{ .{ .text = "A" }, .int(1), .{ .text = "Fulano" } }, .{});
+    try sheet.setRow(3, 0, &.{ .{ .text = "A" }, .int(1), .{ .text = "Taylor" } }, .{});
     // Rows 5 to 9 do not exist in the file; a note sits further down.
     try sheet.set(9, 0, .{ .text = "Obs." });
     try sheet.setAutoFilter(.{ .first_row = 2, .first_col = 0, .last_row = 3, .last_col = 2 });
@@ -2143,7 +2143,7 @@ test "rows repeated at the top of every printed page" {
     const first = try wb.addSheet("Chef's café");
     try first.setPrintTitleRows(2, 2);
     try first.setAutoFilter(.{ .first_row = 2, .first_col = 0, .last_row = 9, .last_col = 3 });
-    const second = try wb.addSheet("Outra");
+    const second = try wb.addSheet("Other");
     try second.setPrintTitleRows(0, 1);
 
     try testing.expectError(error.RowOutOfRange, first.setPrintTitleRows(0, max_rows));
@@ -2154,7 +2154,7 @@ test "rows repeated at the top of every printed page" {
     try testing.expect(std.mem.indexOf(u8, recorder.part("xl/workbook.xml").?, "<definedNames>" ++
         "<definedName name=\"_xlnm._FilterDatabase\" localSheetId=\"0\" hidden=\"1\">'Chef''s café'!$A$3:$D$10</definedName>" ++
         "<definedName name=\"_xlnm.Print_Titles\" localSheetId=\"0\">'Chef''s café'!$3:$3</definedName>" ++
-        "<definedName name=\"_xlnm.Print_Titles\" localSheetId=\"1\">'Outra'!$1:$2</definedName>" ++
+        "<definedName name=\"_xlnm.Print_Titles\" localSheetId=\"1\">'Other'!$1:$2</definedName>" ++
         "</definedNames>") != null);
 }
 
@@ -2164,11 +2164,11 @@ test "links to sites and e-mail addresses" {
     const plain = try wb.addSheet("No links");
     try plain.set(0, 0, .int(1));
     const sheet = try wb.addSheet("Links");
-    try sheet.setStyled(3, 6, .{ .text = "fulano@exemplo.com.br" }, link_style);
-    try sheet.setLink(3, 6, "mailto:fulano@exemplo.com.br");
-    try sheet.setLink(0, 0, "https://exemplo.com.br/busca?q=a&b=\"c\"");
+    try sheet.setStyled(3, 6, .{ .text = "taylor@sample.example" }, link_style);
+    try sheet.setLink(3, 6, "mailto:taylor@sample.example");
+    try sheet.setLink(0, 0, "https://sample.example/find?q=a&b=\"c\"");
     try sheet.setLink(1, 0, "http://old.example/");
-    try sheet.setLink(1, 0, "HTTPS://exemplo.com.br/novo");
+    try sheet.setLink(1, 0, "HTTPS://sample.example/new");
     try sheet.mergeCells(.{ .first_row = 8, .first_col = 0, .last_row = 8, .last_col = 1 });
     try sheet.setPageSetup(.{});
 
@@ -2192,9 +2192,9 @@ test "links to sites and e-mail addresses" {
         "<pageMargins ") != null);
     try testing.expectEqualStrings(xml.declaration ++
         "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" ++
-        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"https://exemplo.com.br/busca?q=a&amp;b=&quot;c&quot;\" TargetMode=\"External\"/>" ++
-        "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"HTTPS://exemplo.com.br/novo\" TargetMode=\"External\"/>" ++
-        "<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"mailto:fulano@exemplo.com.br\" TargetMode=\"External\"/>" ++
+        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"https://sample.example/find?q=a&amp;b=&quot;c&quot;\" TargetMode=\"External\"/>" ++
+        "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"HTTPS://sample.example/new\" TargetMode=\"External\"/>" ++
+        "<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"mailto:taylor@sample.example\" TargetMode=\"External\"/>" ++
         "</Relationships>", recorder.part("xl/worksheets/_rels/sheet2.xml.rels").?);
     try testing.expect(std.mem.indexOf(u8, recorder.part("xl/worksheets/sheet1.xml").?, "hyperlink") == null);
     // The ready-made link style: blue and underlined.
@@ -2205,36 +2205,36 @@ test "only http, https and mailto links are accepted" {
     const wb = try Workbook.init(testing.allocator);
     defer wb.deinit();
     const sheet = try wb.addSheet("L");
-    const too_long = "https://exemplo.com.br/" ++ @as([max_link_len]u8, @splat('a'));
+    const too_long = "https://sample.example/" ++ @as([max_link_len]u8, @splat('a'));
     const bad = [_][]const u8{
         "",
-        "exemplo.com.br",
+        "sample.example",
         "/relative/path",
         "javascript:alert(1)",
         "file:///etc/passwd",
         "\\\\server\\share",
-        "ftp://exemplo.com.br/",
+        "ftp://sample.example/",
         "data:text/html,x",
         "https://",
         "mailto:",
-        " https://exemplo.com.br",
-        "https://exemplo.com.br/\x01",
-        "https://exemplo.com.br/a b",
-        "https://exemplo.com.br/\nSet-Cookie",
+        " https://sample.example",
+        "https://sample.example/\x01",
+        "https://sample.example/a b",
+        "https://sample.example/\nSet-Cookie",
         too_long,
     };
     for (bad) |target| try testing.expectError(error.InvalidLink, sheet.setLink(0, 0, target));
-    try testing.expectError(error.InvalidUtf8, sheet.setLink(0, 0, "https://exemplo.com.br/\xff"));
-    try testing.expectError(error.RowOutOfRange, sheet.setLink(max_rows, 0, "https://exemplo.com.br"));
-    try testing.expectError(error.ColumnOutOfRange, sheet.setLink(0, max_cols, "https://exemplo.com.br"));
+    try testing.expectError(error.InvalidUtf8, sheet.setLink(0, 0, "https://sample.example/\xff"));
+    try testing.expectError(error.RowOutOfRange, sheet.setLink(max_rows, 0, "https://sample.example"));
+    try testing.expectError(error.ColumnOutOfRange, sheet.setLink(0, max_cols, "https://sample.example"));
     try sheet.setLink(0, 0, "https://example.com/café?x=1#top");
 
-    var buffer: [22]u8 = "https://exemplo.com.br".*;
+    var buffer: [22]u8 = "https://sample.example".*;
     try sheet.setLink(1, 0, &buffer);
     @memset(&buffer, 'x');
     var recorder = try record(wb);
     defer recorder.deinit();
-    try testing.expect(std.mem.indexOf(u8, recorder.part("xl/worksheets/_rels/sheet1.xml.rels").?, "Target=\"https://exemplo.com.br\"") != null);
+    try testing.expect(std.mem.indexOf(u8, recorder.part("xl/worksheets/_rels/sheet1.xml.rels").?, "Target=\"https://sample.example\"") != null);
 }
 
 test "the workbook's default font" {
