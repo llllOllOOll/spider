@@ -35,8 +35,10 @@ pub const DbConfig = struct {
 // ── Init / Deinit ─────────────────────────────────────────
 /// Opens the database, creating the file when it does not exist. Call it
 /// once at startup, before any query, and `deinit()` at exit. `allocator`
-/// must outlive the database. Fails with the SQLite error when the file
-/// can't be opened.
+/// must outlive the database. Every connection it opens has its foreign
+/// keys on: `REFERENCES` and `ON DELETE` in a migration are enforced, and a
+/// row pointing at nothing fails with `error.ConstraintForeignKey`. Fails
+/// with the SQLite error when the file can't be opened.
 ///
 /// ```zig
 /// try spider.sqlite.init(allocator, io, .{});
@@ -53,7 +55,8 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, overrides: DbConfig) !void
     const path_z: [*:0]const u8 = @ptrCast(path_buf.ptr);
     if (overrides.size == 1) {
         const c = try zqlite.open(path_z, zqlite.OpenFlags.Create | zqlite.OpenFlags.EXResCode);
-        try runMigrations(c, null);
+        errdefer c.close();
+        try configure(c, null);
         db_conn = c;
     } else {
         db_io = io;
@@ -61,8 +64,8 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, overrides: DbConfig) !void
             .size = overrides.size,
             .path = path_z,
             .flags = zqlite.OpenFlags.Create | zqlite.OpenFlags.EXResCode,
-            .on_first_connection = runMigrations,
-            .on_first_connection_context = null,
+            .on_connection = configure,
+            .on_connection_context = null,
         });
     }
 }
@@ -348,8 +351,13 @@ pub fn begin() !Transaction {
     return Transaction{ .conn = conn };
 }
 
-// ── Migrations placeholder ────────────────────────────────
-fn runMigrations(_: zqlite.Conn, _: ?*anyopaque) !void {}
+// ── Every connection ──────────────────────────────────────
+// SQLite starts each connection with its foreign keys off, and the setting
+// belongs to the connection: without this, REFERENCES and ON DELETE in a
+// migration would do nothing, with no warning.
+fn configure(conn: zqlite.Conn, _: ?*anyopaque) !void {
+    try conn.execNoArgs("PRAGMA foreign_keys = ON");
+}
 
 // ── SqliteDriver (Database interface) ────────────────────────
 
@@ -706,4 +714,39 @@ test "the Database bridge runs a script whole (a trigger has semicolons of its o
         \\INSERT INTO notes (body) VALUES ('a;b');
     );
     try std.testing.expectEqual(@as(i64, 1), try query(i64, arena.allocator(), "SELECT count(*) FROM log WHERE what = 'added; really'", .{}));
+}
+
+test "foreign keys are on: a row pointing at nothing is refused, ON DELETE runs" {
+    try initTestDb(std.testing.allocator);
+    defer deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try exec(
+        \\CREATE TABLE owners (id INTEGER PRIMARY KEY);
+        \\CREATE TABLE things (id INTEGER PRIMARY KEY, owner_id INTEGER REFERENCES owners (id) ON DELETE SET NULL);
+        \\INSERT INTO owners (id) VALUES (1);
+        \\INSERT INTO things (id, owner_id) VALUES (1, 1);
+    );
+    try std.testing.expectError(error.ConstraintForeignKey, query(void, a, "INSERT INTO things (id, owner_id) VALUES (2, 99)", .{}));
+
+    try query(void, a, "DELETE FROM owners WHERE id = 1", .{});
+    const Thing = struct { owner_id: ?i64 };
+    try std.testing.expectEqual(@as(?i64, null), (try queryOne(Thing, a, "SELECT owner_id FROM things WHERE id = 1", .{})).?.owner_id);
+}
+
+test "foreign keys are on in every connection of the pool, not only the first" {
+    try init(std.testing.allocator, std.testing.io, .{ .path = ":memory:", .size = 3 });
+    defer deinit();
+
+    var held: [3]zqlite.Conn = undefined;
+    for (&held) |*conn| conn.* = try acquireConn();
+    defer for (held) |conn| db_pool.?.release(db_io.?, conn);
+
+    for (held) |conn| {
+        const row = (try conn.row("PRAGMA foreign_keys", .{})).?;
+        defer row.deinit();
+        try std.testing.expectEqual(@as(i64, 1), row.int(0));
+    }
 }

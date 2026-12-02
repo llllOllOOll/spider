@@ -56,6 +56,14 @@ used.
 
 ### Fixed
 
+- **`spider.sqlite` enforces foreign keys.** SQLite starts every
+  connection with them off, and nothing turned them on: `REFERENCES` and
+  `ON DELETE` in a migration did nothing, silently. Every connection
+  `init` opens, the single one and each one of the pool, now runs
+  `PRAGMA foreign_keys = ON`. A row pointing at nothing is refused with
+  `error.ConstraintForeignKey`, and `ON DELETE SET NULL` / `CASCADE` run.
+  Rows already in a database are not checked again until they change:
+  `PRAGMA foreign_key_check` lists the ones that point at nothing.
 - **`spider dev` finds a template added while it runs**: a new page failed with
   "no template named" until it was started again.
 - **The value of a prop is read as an attribute's.** `href="/books/{ id }"`
