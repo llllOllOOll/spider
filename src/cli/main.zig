@@ -252,6 +252,9 @@ fn warnProjectVersion(io: std.Io, allocator: std.mem.Allocator) void {
 /// be installed, with SPIDER_DISPATCH=0, or inside a CLI it started.
 fn dispatchToProjectCli(io: std.Io, allocator: std.mem.Allocator, env: *std.process.Environ.Map, args: []const []const u8) void {
     if (env.get("SPIDER_DISPATCHED") != null) return;
+    // Not on Windows yet: there the CLI of a release would have to be
+    // installed by PowerShell and started as a child, not in place.
+    if (@import("builtin").os.tag == .windows) return;
     if (env.get("SPIDER_DISPATCH")) |v| if (std.mem.eql(u8, v, "0")) return;
     const root = @import("fs_utils.zig").findProjectRoot(io) catch return;
     const zon = root.readFileAlloc(io, "build.zig.zon", allocator, .limited(64 * 1024)) catch return;

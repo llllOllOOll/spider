@@ -5,6 +5,14 @@
 //! warning says how to run the CLI that matches the project.
 
 const std = @import("std");
+const builtin = @import("builtin");
+
+/// How this system installs a given version of the CLI (the version goes
+/// after it).
+const install_version = if (builtin.os.tag == .windows)
+    "& ([scriptblock]::Create((irm https://spiderme.org/install.ps1))) -Version"
+else
+    "curl -fsSL https://spiderme.org/install.sh | bash -s -- --version";
 
 /// How a project pins Spider.
 pub const Pin = union(enum) {
@@ -57,10 +65,10 @@ pub fn warning(alc: std.mem.Allocator, cli: []const u8, pin: Pin) !?[]const u8 {
                 \\warning: this project uses Spider v{s}; this spider is v{s}.
                 \\  Code it writes follows v{s} and may not build on v{s}. To use the
                 \\  spider of the project's version:
-                \\    curl -fsSL https://spiderme.org/install.sh | bash -s -- --version {s}
+                \\    {s} {s}
                 \\  (or move the project with `spider update`)
                 \\
-            , .{ v, cli, cli, v, v });
+            , .{ v, cli, cli, v, install_version, v });
         },
         .branch => |b| {
             const dev_branch = std.mem.eql(u8, b, "develop");

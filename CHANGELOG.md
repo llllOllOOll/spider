@@ -487,6 +487,14 @@ used.
 
 ### Added
 
+- **Install the CLI on Windows from PowerShell**: `irm
+  https://spiderme.org/install.ps1 | iex` puts `spider.exe` in
+  `%LOCALAPPDATA%\Programs\spider` and on the user's PATH; `-Version
+  X.Y.Z` a release (checked against the SHA-256 GitHub gives for it),
+  `-Version canary` a build of `develop`. It replaces a `spider.exe` that
+  is running. `spider self-update` uses it on Windows, and `install.sh`
+  run from Git Bash or MSYS points to it instead of failing with
+  "Unsupported operating system".
 - **The app `spider new` writes uses the width of the screen**, from a
   phone to 4K. The `app` layout was 896 px wide at any size; it now takes
   the screen up to 2560 px, with margins that grow with it, and a new

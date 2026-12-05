@@ -50,6 +50,21 @@ Or a specific version:
 curl -fsSL https://spiderme.org/install.sh | bash -s -- --version v0.12.1
 ```
 
+On Windows, in PowerShell (installs `spider.exe` to
+`%LOCALAPPDATA%\Programs\spider` and adds it to your PATH; open a new
+terminal afterwards):
+
+```powershell
+irm https://spiderme.org/install.ps1 | iex
+```
+
+With options (`-Version X.Y.Z`, `-Version canary` to build `develop`,
+which needs git and zig, `-InstallDir DIR`):
+
+```powershell
+& ([scriptblock]::Create((irm https://spiderme.org/install.ps1))) -Version 0.12.1
+```
+
 Then `spider new myapp` creates a project with Spider already added as a
 dependency and its `build.zig` wired (see [Quick Start](#quick-start)).
 
@@ -128,6 +143,8 @@ where both I/O backends run at full speed.
   nothing, or sends slowly, keeps it open. With `zio`, the default, they
   work as on Linux.
 - [`spider dev`](#spider-dev) (rebuild and reload on save).
+- Running the CLI of a project's own release: in a project pinned to
+  another release, `spider` warns and says how to install that one.
 
 ---
 
@@ -1550,7 +1567,7 @@ self-update 0.12.1` that release, `spider self-update --canary` a build of
 `spider` installs that release's CLI once into `~/.cache/spider/cli/X.Y.Z`
 and runs it, so the code it writes always fits the project; on a branch, a
 commit or a local path it warns instead. `SPIDER_DISPATCH=0` turns that
-off. `spider new` starts a project on the CLI's own release (on `develop`
+off. On Windows it always warns. `spider new` starts a project on the CLI's own release (on `develop`
 for a `-dev` CLI).
 
 | Spider | Zig |

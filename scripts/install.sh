@@ -80,6 +80,8 @@ detect_platform() {
     case "$(uname -s)" in
         Linux*)  os="linux" ;;
         Darwin*) os="macos" ;;
+        MINGW*|MSYS*|CYGWIN*)
+            error "On Windows, install from PowerShell: irm https://spiderme.org/install.ps1 | iex" ;;
         *)       error "Unsupported operating system: $(uname -s)" ;;
     esac
     

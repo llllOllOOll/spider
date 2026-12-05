@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 
 /// The install script, from spiderme.org or, when the site is down, the
 /// same file in the repository. It is downloaded first and only then run,
@@ -10,9 +11,17 @@ pub const install =
     \\printf '%s\n' "$script" | bash
 ;
 
+/// The same on Windows, for PowerShell: the options follow it
+/// (`-Version X.Y.Z`, `-Version canary`, `-InstallDir DIR`).
+pub const install_windows =
+    \\$s = try { irm https://spiderme.org/install.ps1 } catch { irm https://raw.githubusercontent.com/llllOllOOll/spider/develop/scripts/install.ps1 }; & ([scriptblock]::Create($s))
+;
+
 test "self-update falls back to the repository when the site is down" {
     try std.testing.expect(std.mem.indexOf(u8, install, "spiderme.org/install.sh") != null);
     try std.testing.expect(std.mem.indexOf(u8, install, "raw.githubusercontent.com/llllOllOOll/spider/main/scripts/install.sh") != null);
+    try std.testing.expect(std.mem.indexOf(u8, install_windows, "spiderme.org/install.ps1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, install_windows, "llllOllOOll/spider/develop/scripts/install.ps1") != null);
 }
 
 const update = @import("update.zig");
@@ -28,21 +37,25 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, args: []const []const u8) !
         }});
         return err;
     };
+    const option = if (builtin.os.tag == .windows) "-Version" else "--version";
     const script_args: []const u8 = switch (target) {
         .latest => "",
-        .canary => "--version canary",
+        .canary => option ++ " canary",
         // parseTarget keeps digits and dots only: safe in the command.
-        .version => |v| try std.fmt.allocPrint(allocator, "--version {s}", .{v}),
+        .version => |v| try std.fmt.allocPrint(allocator, "{s} {s}", .{ option, v }),
         .patch => {
             std.debug.print("error: --patch is for `spider update` (a project's dependency)\n", .{});
             return error.UnknownArgument;
         },
     };
     std.debug.print("Updating spider CLI...\n", .{});
-    const cmd = try std.fmt.allocPrint(allocator, "{s} -s -- {s}", .{ install, script_args });
+    const cmd = if (builtin.os.tag == .windows)
+        try std.fmt.allocPrint(allocator, "{s} {s}", .{ install_windows, script_args })
+    else
+        try std.fmt.allocPrint(allocator, "{s} -s -- {s}", .{ install, script_args });
 
     var child = try std.process.spawn(io, .{
-        .argv = &.{ "sh", "-c", cmd },
+        .argv = if (builtin.os.tag == .windows) &.{ "powershell", "-NoProfile", "-Command", cmd } else &.{ "sh", "-c", cmd },
     });
     const term = try child.wait(io);
     switch (term) {
