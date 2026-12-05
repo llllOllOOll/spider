@@ -6,6 +6,7 @@ const std = @import("std");
 const posix = std.posix;
 const net = std.Io.net;
 const Watchdog = @import("../core/watchdog.zig").Watchdog;
+const TimedWriter = @import("../core/timed_stream.zig").TimedWriter;
 
 /// The open connections of the app and the channels they joined. The server
 /// owns its hubs: one for every SSE route together (`c.sseHub()`, and the hub
@@ -336,27 +337,28 @@ pub const Hub = struct {
         defer slot.io_mutex.unlock(self.io);
         if (slot.closed.load(.acquire)) return error.AlreadyClosed;
         // A client that stopped reading would block this write forever
-        // (and every broadcast behind it): past write_timeout_ms the
-        // watchdog shuts the socket down and the write fails.
+        // (and every broadcast behind it): past write_timeout_ms the write
+        // fails (TimedWriter; the watchdog's shutdown where the backend
+        // cannot wait on a timer).
         if (slot.conn.watch) |w| if (self.write_timeout_ms != 0) w.armWrite(self.write_timeout_ms);
         defer if (slot.conn.watch) |w| w.disarm();
         // The response head first, once: whoever writes first sends it,
         // under this same lock, so nothing can get ahead of it.
         if (slot.conn.head) |head| {
             slot.conn.head = null;
-            try writeBytes(self, slot.conn.stream, head);
+            try writeBytes(self, &slot.conn, head);
         }
-        return @call(.auto, writeFn, .{ self, slot.conn.stream } ++ args);
+        return @call(.auto, writeFn, .{ self, &slot.conn } ++ args);
     }
 
-    fn writeBytes(self: *Hub, stream: net.Stream, bytes: []const u8) !void {
+    fn writeBytes(self: *Hub, to: *const Connection, bytes: []const u8) !void {
         var write_buf: [512]u8 = undefined;
-        var sw = net.Stream.Writer.init(stream, self.io, &write_buf);
+        var sw = TimedWriter.init(to.stream, self.io, to.watch, &write_buf);
         try sw.interface.writeAll(bytes);
         try sw.interface.flush();
     }
 
-    fn writeNothing(_: *Hub, _: net.Stream) !void {}
+    fn writeNothing(_: *Hub, _: *const Connection) !void {}
 
     // internal: `Sse` calls it when its handler is ready to receive.
     // Sends the connection's pending head, if it was not sent yet. After
@@ -629,16 +631,16 @@ pub const Hub = struct {
     }
 
     // internal: writes one SSE event to a stream; callers go through `writeToConn`.
-    pub fn sendSse(self: *Hub, stream: net.Stream, event: []const u8, data: []const u8) !void {
+    pub fn sendSse(self: *Hub, to: *const Connection, event: []const u8, data: []const u8) !void {
         var write_buf: [4096]u8 = undefined;
-        var sw = net.Stream.Writer.init(stream, self.io, &write_buf);
+        var sw = TimedWriter.init(to.stream, self.io, to.watch, &write_buf);
         try writeSseFrame(&sw.interface, null, event, data);
         try sw.interface.flush();
     }
     // internal: `sendSse` with an `id:` line; used for channel events and replay.
-    pub fn sendSseWithId(self: *Hub, stream: net.Stream, id: u64, event: []const u8, data: []const u8) !void {
+    pub fn sendSseWithId(self: *Hub, to: *const Connection, id: u64, event: []const u8, data: []const u8) !void {
         var write_buf: [4096]u8 = undefined;
-        var sw = net.Stream.Writer.init(stream, self.io, &write_buf);
+        var sw = TimedWriter.init(to.stream, self.io, to.watch, &write_buf);
         try writeSseFrame(&sw.interface, id, event, data);
         try sw.interface.flush();
     }
@@ -648,9 +650,9 @@ pub const Hub = struct {
     /// keep the TCP connection "hot" against idle-timeout proxies/LBs, and a
     /// write failure here is exactly as good a dead-connection signal as a
     /// real event would be.
-    fn sendSseComment(self: *Hub, stream: net.Stream, comment: []const u8) !void {
+    fn sendSseComment(self: *Hub, to: *const Connection, comment: []const u8) !void {
         var write_buf: [128]u8 = undefined;
-        var sw = net.Stream.Writer.init(stream, self.io, &write_buf);
+        var sw = TimedWriter.init(to.stream, self.io, to.watch, &write_buf);
         const writer = &sw.interface;
         try writer.writeAll(": ");
         try writer.writeAll(comment);
@@ -660,9 +662,9 @@ pub const Hub = struct {
 
     // internal: one WebSocket text frame to `stream`; `Ws.send` calls it
     // through writeToConn, under the connection's lock.
-    pub fn sendText(self: *Hub, stream: net.Stream, text: []const u8) !void {
+    pub fn sendText(self: *Hub, to: *const Connection, text: []const u8) !void {
         var write_buf: [4096]u8 = undefined;
-        var sw = net.Stream.Writer.init(stream, self.io, &write_buf);
+        var sw = TimedWriter.init(to.stream, self.io, to.watch, &write_buf);
         const writer = &sw.interface;
 
         var header_buf: [10]u8 = undefined;

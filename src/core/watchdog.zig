@@ -15,6 +15,9 @@
 //! SSE/WebSocket clients) shuts down both sides instead: the blocked write
 //! fails and the stream's handler wakes up and ends.
 //!
+//! On Windows a shutdown wakes neither: there the connection's reads and
+//! writes carry the same deadline themselves (timed_stream.zig).
+//!
 //! fd reuse: an Entry is removed (under `lock`) before its socket is
 //! closed, and the sweep shuts sockets down while holding `lock`, so it can
 //! never hit a descriptor number that was already recycled.

@@ -637,8 +637,8 @@ pub fn build(b: *std.Build) void {
     // (build.zig.zon .paths), and its fixture folder is listed while this
     // file is configured (addMigrations), which an app's build must not do.
     if (b.isRoot()) {
-        // test-e2e — real-socket tests against Server.listen() (threaded
-        // backend). Has side effects (binds TCP listeners), so it's a separate
+        // test-e2e — real-socket tests against Server.listen() (the backend
+        // of -Dio_backend). Has side effects (binds TCP listeners), so it's a separate
         // step from `test`.
         const e2e_test = b.addTest(.{
             .root_module = b.createModule(.{
@@ -648,6 +648,7 @@ pub fn build(b: *std.Build) void {
                 .imports = &.{
                     .{ .name = "spider", .module = mod },
                     .{ .name = "test_app_migrations", .module = migrationsModule(b, mod, "e2e/fixtures/app_migrations") },
+                    .{ .name = "spider_build_options", .module = build_options_mod },
                 },
             }),
         });

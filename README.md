@@ -123,9 +123,10 @@ where both I/O backends run at full speed.
 `zig build`, running the app and `zig build test` work. Not yet on Windows:
 
 - Connection deadlines (`header_timeout_ms`, `body_timeout_ms`,
-  `keepalive_timeout_ms`, `stream_write_timeout_ms`) do not close the
-  connection: a client that sends nothing, or sends slowly, keeps it open.
-  Do not expose a Windows build of an app to the internet.
+  `keepalive_timeout_ms`, `stream_write_timeout_ms`) with the `threaded`
+  backend: they do not close the connection, so a client that sends
+  nothing, or sends slowly, keeps it open. With `zio`, the default, they
+  work as on Linux.
 - [`spider dev`](#spider-dev) (rebuild and reload on save).
 
 ---

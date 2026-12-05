@@ -45,6 +45,8 @@ const sse_mod = @import("../ws/sse.zig");
 const Sse = sse_mod.Sse;
 const websocket = @import("../ws/websocket.zig");
 const Watchdog = @import("watchdog.zig").Watchdog;
+const TimedReader = @import("timed_stream.zig").TimedReader;
+const TimedWriter = @import("timed_stream.zig").TimedWriter;
 const ArenaRecycler = @import("arena_recycler.zig").ArenaRecycler;
 const handler_mod = @import("handler.zig");
 const route_config = @import("../routing/route_config.zig");
@@ -406,8 +408,8 @@ fn handleConnection(ctx: ConnCtx) error{Canceled}!void {
     var read_buf: [4096]u8 = undefined;
     var write_buf: [4096]u8 = undefined;
 
-    var stream_reader = Io.net.Stream.Reader.init(ctx.stream, ctx.io, &read_buf);
-    var stream_writer = Io.net.Stream.Writer.init(ctx.stream, ctx.io, &write_buf);
+    var stream_reader = TimedReader.init(ctx.stream, ctx.io, &watch, &read_buf);
+    var stream_writer = TimedWriter.init(ctx.stream, ctx.io, &watch, &write_buf);
 
     var http = std.http.Server.init(
         &stream_reader.interface,

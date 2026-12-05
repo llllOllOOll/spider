@@ -6,6 +6,7 @@ const std = @import("std");
 const posix = std.posix;
 const net = std.Io.net;
 const Hub = @import("hub.zig").Hub;
+const TimedWriter = @import("../core/timed_stream.zig").TimedWriter;
 const Ctx = @import("../core/context.zig").Ctx;
 const Response = @import("../core/context.zig").Response;
 const Handler = @import("../routing/router.zig").Handler;
@@ -73,7 +74,10 @@ pub const Sse = struct {
     /// on the same socket); falls back to a direct write otherwise.
     fn writeFrame(self: *Sse, comptime writeFn: anytype, args: anytype) !void {
         self._hub.writeToConn(self._conn_id, writeFn, args) catch |err| switch (err) {
-            error.UnknownConnection => return @call(.auto, writeFn, .{ self._hub, self._stream } ++ args),
+            error.UnknownConnection => {
+                const direct: Hub.Connection = .{ .id = self._conn_id, .stream = self._stream };
+                return @call(.auto, writeFn, .{ self._hub, &direct } ++ args);
+            },
             else => return err,
         };
     }
@@ -87,9 +91,9 @@ pub const Sse = struct {
         try self.writeFrame(writeRetry, .{ms});
     }
 
-    fn writeRetry(hub: *Hub, stream: net.Stream, ms: u64) !void {
+    fn writeRetry(hub: *Hub, to: *const Hub.Connection, ms: u64) !void {
         var write_buf: [64]u8 = undefined;
-        var sw = net.Stream.Writer.init(stream, hub.io, &write_buf);
+        var sw = TimedWriter.init(to.stream, hub.io, to.watch, &write_buf);
         const writer = &sw.interface;
         try writer.print("retry: {d}\n\n", .{ms});
         try writer.flush();

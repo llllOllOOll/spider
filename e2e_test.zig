@@ -1,4 +1,4 @@
-// End-to-end tests for the default (threaded) io_backend.
+// End-to-end tests, on the io_backend the build chose (-Dio_backend).
 //
 // Every test here drives the real request path — Server.listen() ->
 // workerLoop() -> handleConnection() -> router -> middleware chain ->
@@ -83,21 +83,13 @@ pub fn request(io: std.Io, arena: std.mem.Allocator, port: u16, target: []const 
 
 /// Makes reads on `stream` fail after `secs` seconds without data, so a
 /// test waiting for a message that never comes fails instead of hanging.
+/// Not on Windows: std.Io's sockets there are not Winsock sockets, so
+/// setsockopt refuses them, and their reads would not honor it.
 pub fn setReadTimeout(stream: std.Io.net.Stream, secs: u32) !void {
-    if (@import("builtin").os.tag == .windows) {
-        const ms: u32 = secs * 1000;
-        const SOL_SOCKET = 0xffff;
-        const SO_RCVTIMEO = 0x1006;
-        if (win.setsockopt(stream.socket.handle, SOL_SOCKET, SO_RCVTIMEO, std.mem.asBytes(&ms), @sizeOf(u32)) != 0) return error.Unexpected;
-        return;
-    }
+    if (@import("builtin").os.tag == .windows) return;
     const tv = std.posix.timeval{ .sec = secs, .usec = 0 };
     try std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, std.mem.asBytes(&tv));
 }
-
-const win = struct {
-    extern "ws2_32" fn setsockopt(s: std.os.windows.HANDLE, level: i32, name: i32, value: [*]const u8, len: i32) callconv(.winapi) i32;
-};
 
 /// Binds port 0, reads back what the OS assigned, releases it. See
 /// zio_backend_test.zig for why this small race window is acceptable.
@@ -977,7 +969,16 @@ fn send(io: std.Io, stream: std.Io.net.Stream, bytes: []const u8) !void {
     try w.interface.flush();
 }
 
+/// Connection deadlines are not enforced on Windows with the threaded
+/// backend: std.Io.Threaded cannot bound a read there (it refuses a read
+/// with a timeout), and a shutdown does not wake one. The tests that wait
+/// for a deadline would hang there, so they are skipped.
+fn deadlinesBounded() !void {
+    if (@import("builtin").os.tag == .windows and @import("spider_build_options").io_backend == .threaded) return error.SkipZigTest;
+}
+
 test "deadline: a connection that never sends anything is closed" {
+    try deadlinesBounded();
     var env = TestEnv.init();
     defer env.deinit();
     const io = env.io();
@@ -989,6 +990,7 @@ test "deadline: a connection that never sends anything is closed" {
 }
 
 test "deadline: a request head that never finishes (slowloris) is closed" {
+    try deadlinesBounded();
     var env = TestEnv.init();
     defer env.deinit();
     const io = env.io();
@@ -1001,6 +1003,7 @@ test "deadline: a request head that never finishes (slowloris) is closed" {
 }
 
 test "deadline: a body that stops arriving gets 400 and the connection closed" {
+    try deadlinesBounded();
     var env = TestEnv.init();
     defer env.deinit();
     const io = env.io();
@@ -1089,6 +1092,7 @@ test "chunked body: one that grows over max_body_bytes gets 413" {
 }
 
 test "chunked body: one that stops arriving gets 400 and the connection closed" {
+    try deadlinesBounded();
     var env = TestEnv.init();
     defer env.deinit();
     const io = env.io();
@@ -1334,6 +1338,7 @@ test "deadline: a handler slower than every deadline still answers" {
 }
 
 test "deadline: an idle keep-alive connection is closed after its response" {
+    try deadlinesBounded();
     var env = TestEnv.init();
     defer env.deinit();
     const io = env.io();
@@ -1421,11 +1426,13 @@ fn runSseApp(port: u16) void {
     };
 }
 
+// Reads until it has every frame the test sends (then it ends by itself:
+// on Windows a shutdown does not wake a pending read), or the stream ends.
 fn countBytes(io: std.Io, stream: std.Io.net.Stream, total: *std.atomic.Value(usize)) void {
     var rbuf: [64 * 1024]u8 = undefined;
     var chunk: [64 * 1024]u8 = undefined;
     var r = stream.reader(io, &rbuf);
-    while (true) {
+    while (total.load(.monotonic) < big_emits * big_frame_len) {
         const n = r.interface.readSliceShort(&chunk) catch break;
         if (n == 0) break;
         _ = total.fetchAdd(n, .monotonic);
@@ -1443,6 +1450,7 @@ fn emitter(io: std.Io, port: u16, done: *std.atomic.Value(usize)) void {
 }
 
 test "sse: a client that stops reading is dropped; the others keep receiving" {
+    try deadlinesBounded();
     var env = TestEnv.init();
     defer env.deinit();
     const io = env.io();

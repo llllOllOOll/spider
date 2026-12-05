@@ -56,6 +56,13 @@ used.
 
 ### Fixed
 
+- **Connection deadlines work on Windows with zio, the default backend.**
+  A client that connected and sent nothing, sent a head or a body too
+  slowly, or stopped reading an SSE stream held its connection forever:
+  the deadlines shut the socket down, which wakes nothing on Windows. The
+  connection's reads and writes now wait at most until the deadline
+  themselves, on every system. With `-Dio_backend=threaded` on Windows
+  they still do not close anything (the README says so).
 - **Windows, zio backend: no more `SetWaitableTimer failed: INVALID_PARAMETER`
   lines.** Spider's waits (the connection deadlines' sweep, the accept
   backoff, the hubs' heartbeats, `spider.testing`) slept on the wall clock,

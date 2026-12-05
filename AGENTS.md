@@ -286,6 +286,14 @@ Per-request memory: `c.arena` (reset between requests on the same connection).
   closes an fd (handleConnection owns it); a failed write `drop()`s the slot.
 - **Connection deadlines**: `Config.keepalive_timeout_ms`, `header_timeout_ms`,
   `body_timeout_ms`, `stream_write_timeout_ms`; never applied while a handler runs.
+  The watchdog arms them; the connection's reads and writes wait at most
+  that long themselves (`core/timed_stream.zig`), and the watchdog's
+  shutdown backs them up. On Windows only the timed reads and writes
+  work (a shutdown wakes nothing there), so with `-Dio_backend=threaded`
+  on Windows nothing bounds a connection: std.Io.Threaded refuses a timed
+  read there. The e2e deadline tests skip that case (`deadlinesBounded`).
+  Windows e2e: cross-compile (`-Dtarget=x86_64-windows`) and run the
+  test binary on Windows next to `views/`, `public/` and `e2e/fixtures/`.
 - **`spider dev`** (`src/cli/dev.zig`, `src/modules/dev_reload.zig`): the CLI
   supervises `zig build dev --watch --cache-dir .zig-cache/dev` (a cache of
   its own: another `zig build` on the same cache made the watching build
