@@ -12,6 +12,17 @@ agents. API reference: `llms.txt`. Human docs: `README.md`.
 `docs/POSTGRES.md` (libpq era) describe an older tree. When they
 disagree with `src/spider.zig` / `llms.txt`, the code wins.
 
+## Which version to work on
+
+All work goes into **0.14, on the `develop` branch**. 0.12 (`main`, tag
+v0.12.1) is outdated, decided by the maintainer on 2026-12-05: no fixes,
+no backports, no parallel work, and no measuring or bisecting against
+v0.12.1. A bug report that compares with 0.12 is worked on in develop
+alone. Only the maintainer reopens 0.12, for an extreme case.
+The `.version` in `build.zig.zon` read `0.12.1` for a while after the tag:
+a develop commit with that version belongs to the 0.14 line, not to the
+0.12.1 release (`git describe --tags <commit>` tells them apart).
+
 ## Commands
 
 All from the repo root.
