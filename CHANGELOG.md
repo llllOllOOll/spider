@@ -56,6 +56,12 @@ used.
 
 ### Fixed
 
+- **A process a handler starts gets the process's environment on the
+  `threaded` backend.** `std.process.run(c.arena, c.io(), ...)` started it
+  with no variables at all (no `PATH`, no `XDG_RUNTIME_DIR`), as zio
+  never did. The Io of the checks, of `SPIDER_CHECK` / `SPIDER_MIGRATE`,
+  of the modules' shutdown and of the SSE hub before `listen()` carry it
+  too.
 - **`spider install` fetches Alpine and htmx only when a template loads
   them**: an app made with `--minimal` got both, unused.
 - **`spider ui` says what an app without a UI kit has.** In one with no

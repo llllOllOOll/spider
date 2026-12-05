@@ -984,7 +984,8 @@ fn jobFn(comptime run: anytype) *const fn (*Hub, std.Io) void {
     @compileError("spider.every: a job is fn (*spider.Hub, std.Io) void or fn (*spider.Hub) void, not " ++ @typeName(F));
 }
 
-/// The process's environment, for an Io a job makes. Zig's startup code
+/// The process's environment, for every Io the server makes (the
+/// handlers' on the threaded backend, a job's, the checks'). Zig's startup code
 /// keeps it in `std.Options.debug_threaded_io` before `main`; on Windows the
 /// environment is the process's own block. A `std.Io.Threaded` made with
 /// `.{}` has none, and the processes it starts get none either (on Windows,
@@ -1470,7 +1471,7 @@ pub fn Server(comptime T: type) type {
         // server's own Io (bindHubs) before the first connection.
         fn ensureSseHub(self: *Self) void {
             if (self.sse_hub == null) {
-                self.sse_threaded = std.Io.Threaded.init(std.heap.smp_allocator, .{});
+                self.sse_threaded = std.Io.Threaded.init(std.heap.smp_allocator, .{ .environ = processEnviron() });
                 self.sse_hub = Hub.init(std.heap.smp_allocator, self.sse_threaded.?.io());
             }
         }
@@ -1678,7 +1679,8 @@ pub fn Server(comptime T: type) type {
         /// ```
         ///
         /// Fails the build when a name is not `NNNN_description`, when the
-        /// names are not in increasing order, or when a file has no SQL.
+        /// names are not in increasing order, when two have the same
+        /// number, or when a file has no SQL.
         pub fn migrations(self: *Self, comptime list: []const migration_mod.Migration) *Self {
             // listProblem raises the comptime quota with each migration.
             comptime {
@@ -1777,7 +1779,7 @@ pub fn Server(comptime T: type) type {
             if (self.module_entries.items.len == 0 and self.module_mounts <= 1 and self.app_migrations.len == 0) return;
             var arena_state = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
             defer arena_state.deinit();
-            var threaded: Io.Threaded = .init(std.heap.smp_allocator, .{});
+            var threaded: Io.Threaded = .init(std.heap.smp_allocator, .{ .environ = processEnviron() });
             defer threaded.deinit();
             const report = self.check(arena_state.allocator(), threaded.io());
             if (report.ok()) {
@@ -1796,7 +1798,7 @@ pub fn Server(comptime T: type) type {
 
         fn runShutdownHooks(self: *Self) void {
             if (self.module_shutdown_hooks.items.len == 0) return;
-            var threaded: Io.Threaded = .init(std.heap.smp_allocator, .{});
+            var threaded: Io.Threaded = .init(std.heap.smp_allocator, .{ .environ = processEnviron() });
             defer threaded.deinit();
             var i = self.module_shutdown_hooks.items.len;
             while (i > 0) {
@@ -2191,7 +2193,7 @@ pub fn Server(comptime T: type) type {
         fn printCheck(self: *Self) !void {
             var arena_state = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
             defer arena_state.deinit();
-            var threaded: Io.Threaded = .init(std.heap.smp_allocator, .{});
+            var threaded: Io.Threaded = .init(std.heap.smp_allocator, .{ .environ = processEnviron() });
             defer threaded.deinit();
             const report = self.check(arena_state.allocator(), threaded.io());
             var buf: [4096]u8 = undefined;
@@ -2204,7 +2206,7 @@ pub fn Server(comptime T: type) type {
         fn printMigrate(self: *Self) !void {
             var arena_state = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
             defer arena_state.deinit();
-            var threaded: Io.Threaded = .init(std.heap.smp_allocator, .{});
+            var threaded: Io.Threaded = .init(std.heap.smp_allocator, .{ .environ = processEnviron() });
             defer threaded.deinit();
             _ = try self.migrate(arena_state.allocator());
             var buf: [256]u8 = undefined;
@@ -2223,7 +2225,9 @@ pub fn Server(comptime T: type) type {
 
             const gpa = std.heap.smp_allocator;
 
-            var threaded: Io.Threaded = .init(gpa, .{});
+            // With the process's environment: a process a handler starts
+            // through `c.io()` gets it, as it does on zio.
+            var threaded: Io.Threaded = .init(gpa, .{ .environ = processEnviron() });
             defer threaded.deinit();
             const io = threaded.io();
             assets_mod.configure(io, self.static_config.dir, self.static_config.prefix);

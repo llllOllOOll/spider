@@ -229,6 +229,13 @@ fn hostileHeader(c: *spider.Ctx) !spider.Response {
     return c.text("ok", .{ .headers = &.{.{ "X-Echo", v }} });
 }
 
+fn childEnv(c: *spider.Ctx) !spider.Response {
+    // A process started through the handler's Io prints the environment it
+    // got (not through a shell: one sets a PATH of its own when it has none).
+    const result = try std.process.run(c.arena, c.io(), .{ .argv = &.{"env"} });
+    return c.text(result.stdout, .{});
+}
+
 fn queryEcho(c: *spider.Ctx) !spider.Response {
     return c.text(try std.fmt.allocPrint(c.arena, "raw=[{s}] decoded=[{s}]", .{ c.query("q") orelse "-", c.queryDecoded("q") orelse "-" }), .{});
 }
@@ -345,6 +352,7 @@ fn runApp(port: u16) void {
         .get("/download", downloadFile, .{ .public = true })
         .get("/redirect-to", redirectTo, .{ .public = true })
         .get("/hostile-header", hostileHeader, .{ .public = true })
+        .get("/child-env", childEnv, .{ .public = true })
         .get("/chain/a", chainA, .{})
         .get("/chain/b", chainB, .{})
         .get("/r/static", ok, .{ .roles = admin })
@@ -499,6 +507,17 @@ test "headers built with a runtime value in &.{...} arrive intact" {
     const r = try request(env.io(), env.arena.allocator(), port, "/hostile-header?v=hello-from-the-client", .{});
     try std.testing.expectEqual(@as(u16, 200), r.status);
     try std.testing.expectEqualStrings("hello-from-the-client", r.header("X-Echo").?);
+}
+
+test "a process a handler starts gets the process's environment" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var env = TestEnv.init();
+    defer env.deinit();
+    const port = try appPort(env.io());
+    const r = try request(env.io(), env.arena.allocator(), port, "/child-env", .{});
+    try std.testing.expectEqual(@as(u16, 200), r.status);
+    // PATH came through: a process without it finds no program by name.
+    try std.testing.expect(std.mem.startsWith(u8, r.body, "PATH=") or std.mem.indexOf(u8, r.body, "\nPATH=") != null);
 }
 
 test "HEAD on a GET route: the GET's status and headers, no body" {
