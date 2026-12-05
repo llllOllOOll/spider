@@ -44,12 +44,14 @@ pub fn parse(alc: std.mem.Allocator, template: []const u8, pos: *usize) parser.P
     } };
 }
 
-/// What is between the tag just read and its closing one, when there is one.
+/// What is between the tag just read and its closing one, when there is one,
+/// without the line breaks and indentation around it: a call written on
+/// lines of its own leaves no blank lines in the page.
 fn slotContent(alc: std.mem.Allocator, template: []const u8, pos: *usize, name: []const u8) !?[]const u8 {
     const close_tag = try std.fmt.allocPrint(alc, "</{s}>", .{name});
     defer alc.free(close_tag);
     const end = std.mem.indexOfPos(u8, template, pos.*, close_tag) orelse return null;
-    const content = parser.trimWhitespace(template[pos.*..end]);
+    const content = std.mem.trim(u8, template[pos.*..end], " \t\r\n");
     pos.* = end + close_tag.len;
     return if (content.len == 0) null else try alc.dupe(u8, content);
 }

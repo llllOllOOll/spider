@@ -13,6 +13,101 @@ fn isUpperCase(c: u8) bool {
     return c >= 'A' and c <= 'Z';
 }
 
+fn withoutLastLineBreak(s: []const u8) []const u8 {
+    if (std.mem.endsWith(u8, s, "\r\n")) return s[0 .. s.len - 2];
+    if (std.mem.endsWith(u8, s, "\n")) return s[0 .. s.len - 1];
+    return s;
+}
+
+/// The body of an `if` / `for` block. A block written on lines of its own
+/// leaves no blank lines: the rest of the line its `{` ends and the
+/// indentation of the line its `}` starts are not part of the body when
+/// they hold nothing else. Otherwise the body is trimmed of its spaces.
+fn blockBody(body: []const u8) []const u8 {
+    const first_break = std.mem.indexOfScalar(u8, body, '\n') orelse return trimWhitespace(body);
+    var b = if (isBlank(body[0..first_break])) body[first_break + 1 ..] else std.mem.trimStart(u8, body, " ");
+    const last_break = std.mem.lastIndexOfScalar(u8, b, '\n');
+    if (last_break != null and isBlank(b[last_break.? + 1 ..])) {
+        b = b[0 .. last_break.? + 1];
+    } else {
+        b = std.mem.trimEnd(u8, b, " ");
+    }
+    return b;
+}
+
+/// What the lines around the block at `start` (an `if (` or a `for (`),
+/// ending at `end` (after its last `}`), leave out: the indentation before
+/// it when its `... {` is alone on its line, and the rest of the line after
+/// it, line break included, when its `}` is.
+const BlockLines = struct { before: usize, after: usize };
+
+fn blockLines(str: []const u8, start: usize, end: usize) BlockLines {
+    const brace = openingBrace(str, start) orelse return .{ .before = 0, .after = 0 };
+    const line_start = lineStart(str, start);
+    const opens_alone = isBlank(str[line_start..start]) and isBlank(lineAfter(str, brace + 1));
+    const close = end - 1;
+    const closes_alone = str[close] == '}' and isBlank(str[lineStart(str, close)..close]) and isBlank(lineAfter(str, end));
+    const after_line = if (std.mem.indexOfScalarPos(u8, str, end, '\n')) |nl| nl + 1 else str.len;
+    return .{
+        .before = if (opens_alone) start - line_start else 0,
+        .after = if (closes_alone) after_line - end else 0,
+    };
+}
+
+/// The `{` that opens the body of the `if (` / `for (` at `start`.
+fn openingBrace(str: []const u8, start: usize) ?usize {
+    var i = std.mem.indexOfScalarPos(u8, str, start, '(') orelse return null;
+    var depth: usize = 0;
+    while (i < str.len) : (i += 1) {
+        if (str[i] == '(') depth += 1;
+        if (str[i] == ')') {
+            depth -= 1;
+            if (depth == 0) break;
+        }
+    }
+    i += 1;
+    while (i < str.len and (str[i] == ' ' or str[i] == '\t')) i += 1;
+    if (i < str.len and str[i] == '|') {
+        i = (std.mem.indexOfScalarPos(u8, str, i + 1, '|') orelse return null) + 1;
+        while (i < str.len and (str[i] == ' ' or str[i] == '\t')) i += 1;
+    }
+    return if (i < str.len and str[i] == '{') i else null;
+}
+
+fn lineStart(str: []const u8, at: usize) usize {
+    return if (std.mem.lastIndexOfScalar(u8, str[0..at], '\n')) |nl| nl + 1 else 0;
+}
+
+fn lineAfter(str: []const u8, from: usize) []const u8 {
+    return str[from .. std.mem.indexOfScalarPos(u8, str, from, '\n') orelse str.len];
+}
+
+fn isBlank(s: []const u8) bool {
+    for (s) |c| if (c != ' ' and c != '\t' and c != '\r') return false;
+    return true;
+}
+
+/// Appends the block `node`, parsed from `start` to `pos.*`, leaving out
+/// the lines it is alone on (see blockLines).
+fn appendBlock(alc: std.mem.Allocator, nodes: *std.ArrayList(Node), str: []const u8, start: usize, pos: *usize, node: Node) !void {
+    const lines = blockLines(str, start, pos.*);
+    if (lines.before > 0 and nodes.items.len > 0 and nodes.items[nodes.items.len - 1] == .text) {
+        const last = &nodes.items[nodes.items.len - 1];
+        const text = last.text;
+        if (text.len >= lines.before) {
+            if (text.len == lines.before) {
+                alc.free(text);
+                _ = nodes.pop();
+            } else {
+                last.* = .{ .text = try alc.dupe(u8, text[0 .. text.len - lines.before]) };
+                alc.free(text);
+            }
+        }
+    }
+    try nodes.append(alc, node);
+    pos.* += lines.after;
+}
+
 pub fn trimWhitespace(s: []const u8) []const u8 {
     var start: usize = 0;
     var end: usize = s.len;
@@ -123,8 +218,11 @@ pub const Parser = struct {
     /// it itself and turns this off).
     log_failure: bool = true,
 
+    /// The last line break of `template` is not output: it is the one an
+    /// editor ends every file with, and a component would leave it as a
+    /// blank line where it is called.
     pub fn init(alc: std.mem.Allocator, template: []const u8) Parser {
-        return Parser{ .alc = alc, .template = template, .pos = 0 };
+        return Parser{ .alc = alc, .template = withoutLastLineBreak(template), .pos = 0 };
     }
 
     pub const Parsed = struct { nodes: []Node, layout: ?[]const u8, inline_components: std.StringHashMapUnmanaged([]const u8) };
@@ -184,11 +282,13 @@ pub const Parser = struct {
         while (p.pos < p.template.len) {
             const in_js = inJsAttribute(p.template, p.pos);
             if (!in_js and std.mem.startsWith(u8, p.template[p.pos..], "if (")) {
+                const start = p.pos;
                 const node = try p.parseIf();
-                try nodes.append(p.alc, node);
+                try appendBlock(p.alc, &nodes, p.template, start, &p.pos, node);
             } else if (!in_js and std.mem.startsWith(u8, p.template[p.pos..], "for (")) {
+                const start = p.pos;
                 const node = try p.parseFor();
-                try nodes.append(p.alc, node);
+                try appendBlock(p.alc, &nodes, p.template, start, &p.pos, node);
             } else if (opensInterpolation(p.template, p.pos)) {
                 const node = try p.parseInterpolation();
                 try nodes.append(p.alc, node);
@@ -246,7 +346,7 @@ pub const Parser = struct {
         const body_start = p.pos;
         p.pos = findBlockEnd(p.template, body_start) orelse return fail(.unclosed_block, at);
 
-        const body_str = trimWhitespace(p.template[body_start..p.pos]);
+        const body_str = blockBody(p.template[body_start..p.pos]);
         p.pos += 1;
 
         const body = try parseTextNodes(p.alc, body_str);
@@ -463,10 +563,12 @@ pub fn parseIfNode(alc: std.mem.Allocator, str: []const u8, pos: *usize) ParseEr
 
     const then_start = pos.*;
     pos.* = findBlockEnd(str, then_start) orelse return fail(.unclosed_block, at);
-    const then_body = try parseTextNodes(alc, trimWhitespace(str[then_start..pos.*]));
+    const then_body = try parseTextNodes(alc, blockBody(str[then_start..pos.*]));
     pos.* += 1; // skip '}'
 
+    // Up to an `else`, if one follows; what follows otherwise is the caller's.
     var else_body: ?[]Node = null;
+    const after_then = pos.*;
     while (pos.* < str.len and (str[pos.*] == ' ' or str[pos.*] == '\t' or str[pos.*] == '\n' or str[pos.*] == '\r')) pos.* += 1;
 
     if (pos.* + 9 <= str.len and std.mem.eql(u8, str[pos.* .. pos.* + 9], "else if (")) {
@@ -480,9 +582,11 @@ pub fn parseIfNode(alc: std.mem.Allocator, str: []const u8, pos: *usize) ParseEr
         pos.* += 6; // skip "else {"
         const else_start = pos.*;
         pos.* = findBlockEnd(str, else_start) orelse return fail(.unclosed_block, else_at);
-        const else_str = trimWhitespace(str[else_start..pos.*]);
+        const else_str = blockBody(str[else_start..pos.*]);
         pos.* += 1; // skip '}'
         else_body = try parseTextNodes(alc, else_str);
+    } else {
+        pos.* = after_then;
     }
 
     return Node{ .if_node = .{ .condition = condition, .then_body = then_body, .else_body = else_body } };
@@ -613,8 +717,11 @@ pub fn parseTextNodes(alc: std.mem.Allocator, str: []const u8) ParseError![]Node
             try nodes.append(alc, Node{ .interpolation = try alc.dupe(u8, "slot") });
             pos += "{ slot }".len;
         } else if (std.mem.startsWith(u8, remaining, "if (") and !inJsAttribute(str, pos)) {
-            try nodes.append(alc, try parseIfNode(alc, str, &pos));
+            const start = pos;
+            const node = try parseIfNode(alc, str, &pos);
+            try appendBlock(alc, &nodes, str, start, &pos, node);
         } else if (std.mem.startsWith(u8, remaining, "for (") and !inJsAttribute(str, pos)) {
+            const start = pos;
             const at = remaining;
             pos += 5;
             const iter_start = pos;
@@ -641,10 +748,12 @@ pub fn parseTextNodes(alc: std.mem.Allocator, str: []const u8) ParseError![]Node
             pos += 1;
             const body_start = pos;
             pos = findBlockEnd(str, body_start) orelse return fail(.unclosed_block, at);
-            const body_str = str[body_start..pos];
+            // A body on one line is kept as written here (unlike at the top).
+            const raw_body = str[body_start..pos];
+            const body_str = if (std.mem.indexOfScalar(u8, raw_body, '\n') != null) blockBody(raw_body) else raw_body;
             pos += 1;
             const body = try parseTextNodes(alc, body_str);
-            try nodes.append(alc, Node{ .for_node = .{ .iterable = iterable, .capture = capture, .body = body } });
+            try appendBlock(alc, &nodes, str, start, &pos, Node{ .for_node = .{ .iterable = iterable, .capture = capture, .body = body } });
         } else if (pos < str.len and str[pos] == '<' and pos + 1 < str.len and isUpperCase(str[pos + 1])) {
             const node = try component_tag.parse(alc, str, &pos);
             try nodes.append(alc, node);

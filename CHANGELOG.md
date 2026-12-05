@@ -63,6 +63,18 @@ used.
   `a number`, `true/false`, `a list`, `a record`, with the Zig type after
   it (`but is text ([]const u8)`), not the Zig type alone
   (`*const [4:0]u8`).
+- **A line that holds only an `if (...) {`, a `for (...) |x| {`, a
+  `} else {` or a `}` is not output.** Each one used to leave its line
+  break and its indentation in the page: a `for` written on lines of its
+  own put a blank line between the items. As Jinja's `trim_blocks` and
+  `lstrip_blocks`; a block on one line (`if (done) { <b>read</b> }`) is
+  output as before.
+- **A component called on lines of its own leaves no blank lines in the
+  page.** The content between `<Hello>` and `</Hello>` is taken without
+  the line breaks and indentation around it (spaces were already
+  dropped), and a template's last line break, the one editors end every
+  file with, is not output. `<Hello>` with a `<p>` inside used to leave
+  the `<p>` indented as in the caller and two blank lines after it.
 - **`spider.sqlite` enforces foreign keys.** SQLite starts every
   connection with them off, and nothing turned them on: `REFERENCES` and
   `ON DELETE` in a migration did nothing, silently. Every connection

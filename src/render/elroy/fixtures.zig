@@ -60,6 +60,8 @@ pub const cases = [_]Case{
     .{ .name = "comp_default_in_component", .src = "<Panel kind=\"x\"><i>a</i></Panel><Frame label=\"f\" />" },
     .{ .name = "comp_attrs_of_page", .src = "-- props: ...attrs\n<p { attrs }>{ title }</p>" },
     .{ .name = "comp_slot_reads_prop", .src = "<div><Panel kind=\"{ title }\"><b>{ kind }</b></Panel></div>" },
+    .{ .name = "blocks_on_lines", .src = "<ul>\n    for (books) |b| {\n        <li>{ b.title }</li>\n    }\n</ul>\nif (done) {\n    <p>A</p>\n} else if (off) {\n    <p>B</p>\n} else {\n    <p>C</p>\n}\nif (off) {\n    <p>D</p>\n}\n<p>end</p>\n" },
+    .{ .name = "comp_slot_on_lines", .src = "<body>\n    <Lines>\n        <p>{ title }</p>\n    </Lines>\n</body>\n" },
     .{ .name = "comp_one_of", .src = "<Btn label=\"a\" variant=\"{ kind }\" /><Btn label=\"b\" variant=\"{ title }\" />" },
     .{ .name = "layout_page", .src = "extends \"layout_main\"\n<p>body { title }</p>{ slot_head }<meta name=\"x\">{ slot_foot }f1{ slot_foot }f2" },
     .{ .name = "layout_by_path", .src = "extends \"layout/main\"\n<p>by path</p>" },
@@ -90,5 +92,6 @@ pub const components = [_]Case{
     .{ .name = "layout_main", .src = "<html><head>if (slot_head) { H:{ slot_head } } else { no-head }</head><body>{ slot }|{ slot_foot ?? \"nf\" }|{ title }</body></html>" },
     .{ .name = "rec", .src = "<i><Rec /></i>" },
     .{ .name = "layout_assets", .src = "<html><link rel=\"stylesheet\" href=\"{ asset_url(\"/css/app.css\") }\"><body>{ slot }</body></html>" },
+    .{ .name = "Lines", .src = "<h1>{ year }</h1>\n{ slot }\n" },
     .{ .name = "Panel", .src = "<aside class=\"{ kind ?? \"info\" }\">{ slot }</aside>" },
 };

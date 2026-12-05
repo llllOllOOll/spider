@@ -176,6 +176,51 @@ test "component with slot" {
     try std.testing.expectEqualStrings("<div><p>Content</p></div>", result);
 }
 
+test "a component called on lines of its own leaves no blank lines behind" {
+    // The slot's content is what is between the tags, without the line
+    // breaks and indentation around it; a file's last line break is the
+    // editor's, not output.
+    const alc = std.testing.allocator;
+    var components = std.StringHashMapUnmanaged([]const u8){};
+    try components.put(alc, try alc.dupe(u8, "Hello"), try alc.dupe(u8, "<h1>Hello</h1>\n{ slot }\n"));
+    defer {
+        var iter = components.iterator();
+        while (iter.next()) |entry| {
+            alc.free(entry.key_ptr.*);
+            alc.free(entry.value_ptr.*);
+        }
+        components.deinit(alc);
+    }
+    var tmpl = try Template.init(alc, "<body>\n    <Hello>\n        <p>Text</p>\n    </Hello>\n</body>\n");
+    defer tmpl.deinit();
+    tmpl.components = components;
+    const result = try tmpl.render(.{}, alc);
+    defer alc.free(result);
+    try std.testing.expectEqualStrings("<body>\n    <h1>Hello</h1>\n<p>Text</p>\n</body>", result);
+}
+
+test "a line that holds only a block's `{` or `}` is not output" {
+    const alc = std.testing.allocator;
+    var tmpl = try Template.init(alc,
+        \\<ul>
+        \\    for (items) |i| {
+        \\        <li>{ i }</li>
+        \\    }
+        \\</ul>
+        \\if (on) {
+        \\    <p>on</p>
+        \\} else {
+        \\    <p>off</p>
+        \\}
+        \\<p>{ "x" if (on) }end if (on) { <b>!</b> }</p>
+        \\
+    );
+    defer tmpl.deinit();
+    const result = try tmpl.render(.{ .items = &[_][]const u8{ "a", "b" }, .on = false }, alc);
+    defer alc.free(result);
+    try std.testing.expectEqualStrings("<ul>\n        <li>a</li>\n        <li>b</li>\n</ul>\n    <p>off</p>\n<p>end </p>", result);
+}
+
 test "extends layout" {
     const alc = std.testing.allocator;
     const layout_html = "<html><body>{ slot }</body></html>";
@@ -1266,7 +1311,7 @@ test "call syntax and script-tag attributes work inside if blocks too" {
     const r = try tmpl.render(.{ .show = true, .url = "/app.js" }, alc);
     defer alc.free(r);
     try std.testing.expectEqualStrings(
-        "\n  <script src='/app.js'>const x = { ignored };</script>\n",
+        "  <script src='/app.js'>const x = { ignored };</script>\n",
         r,
     );
 }
@@ -1544,7 +1589,7 @@ test "raw <script> body after leading text inside a for body is not interpolated
     const items = [_][]const u8{"x"};
     const r = try tmpl.render(.{ .items = &items }, alc);
     defer alc.free(r);
-    try std.testing.expectEqualStrings("\n  <p>x</p><script>let o = { a: 1 };</script>\n", r);
+    try std.testing.expectEqualStrings("  <p>x</p><script>let o = { a: 1 };</script>\n", r);
 }
 
 test "raw <style> body after leading text inside an if body is not interpolated" {
@@ -1557,7 +1602,7 @@ test "raw <style> body after leading text inside an if body is not interpolated"
     defer tmpl.deinit();
     const r = try tmpl.render(.{ .show = true, .name = "n" }, alc);
     defer alc.free(r);
-    try std.testing.expectEqualStrings("\n  text <style>.a { color: red; }</style> n\n", r);
+    try std.testing.expectEqualStrings("  text <style>.a { color: red; }</style> n\n", r);
 }
 
 test "{ name if (cond) }: boolean attribute present only when cond holds" {
