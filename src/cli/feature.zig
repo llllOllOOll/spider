@@ -1,6 +1,7 @@
 //! `spider g feature <name>`: a resource with its routes, its table and, in an
-//! app with pages, its screens. docs/guides/clean-code.md says why each file is
-//! the way it is.
+//! app with pages, its screens. Without a table (`--no-db`, and in an app
+//! without a database): its routes, a controller and one page.
+//! docs/guides/clean-code.md says why each file is the way it is.
 
 const std = @import("std");
 const auth_local = @import("auth_local.zig");
@@ -38,6 +39,15 @@ const views = [_]Template{
 /// What the views are made of (`spider ui list`).
 const components = [_][]const u8{ "button", "icon-button", "field", "page-header", "empty-state", "modal", "confirm-dialog" };
 
+/// A feature without a table.
+const plain = struct {
+    const mod = @embedFile("templates/feature/plain/mod.zig.template");
+    const controller = @embedFile("templates/feature/plain/controller.zig.template");
+    const controller_api = @embedFile("templates/feature/plain/controller.zig.api.template");
+    const page = @embedFile("templates/feature/plain/page.html.template");
+    const document = @embedFile("templates/feature/plain/document.html.template");
+};
+
 const migration_sqlite = @embedFile("templates/feature/migration.sql.sqlite.template");
 const migration_pg = @embedFile("templates/feature/migration.sql.pg.template");
 const migrations_zig_sqlite = @embedFile("templates/migrations.zig.sqlite.template");
@@ -55,15 +65,17 @@ const draft =
     \\
 ;
 
-pub fn run(io: std.Io, gpa: std.mem.Allocator, argument: []const u8, api: bool) !void {
+pub fn run(io: std.Io, gpa: std.mem.Allocator, argument: []const u8, api: bool, no_db: bool) !void {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
     const names = (try Names.parse(arena, argument)) orelse
         fail("'{s}' cannot name a feature: use words in English letters, such as `product` or `order_item`, that the generated code does not use itself", .{argument});
-    var generator = try Generator.open(io, arena, names, api);
+    var generator = try Generator.open(io, arena, names, api, no_db);
     try generator.refuseWhatExists();
+
+    if (!generator.table) return generator.generatePlain();
 
     say("Generating feature '{s}'...\n", .{names.plural});
     try generator.writeCode();
@@ -89,13 +101,17 @@ const Generator = struct {
     names: Names,
     folder: []const u8,
     api: bool,
-    db: auth_local.Db,
+    /// Null in an app without a database.
+    db: ?auth_local.Db,
+    /// Whether the feature keeps its records in a table of its own.
+    table: bool,
     auth: feature_access.Auth,
 
-    fn open(io: std.Io, arena: std.mem.Allocator, names: Names, api: bool) !Generator {
+    fn open(io: std.Io, arena: std.mem.Allocator, names: Names, api: bool, no_db: bool) !Generator {
         const root = try fs_utils.findProjectRoot(io);
         root.access(io, "src/features", .{}) catch fail("'src/features' not found: is this a Spider project?", .{});
         const main_src = root.readFileAlloc(io, "src/main.zig", arena, .limited(64 * 1024)) catch "";
+        const db = auth_local.databaseOf(io, arena, root);
         return .{
             .io = io,
             .arena = arena,
@@ -104,17 +120,50 @@ const Generator = struct {
             .names = names,
             .folder = try std.fmt.allocPrint(arena, "src/features/{s}", .{names.plural}),
             .api = api,
-            .db = auth_local.databaseOf(io, arena, root) orelse
-                fail("this project has no database, and a feature keeps its records in a table: create the project with one (`spider new <name>`, or `--pg`)", .{}),
+            .db = db,
+            .table = !no_db and db != null,
             .auth = feature_access.authOf(main_src),
         };
+    }
+
+    /// A feature without a table: its routes and their access table, a
+    /// controller with one page and, in an app with pages, that page.
+    fn generatePlain(g: *Generator) !void {
+        say("Generating feature '{s}' (no table{s})...\n", .{ g.names.plural, if (g.db == null) ": this app has no database" else "" });
+        try g.write("mod.zig", try g.fill(plain.mod));
+        try g.write("controller.zig", try g.fill(if (g.api) plain.controller_api else plain.controller));
+        try g.write("routes.zig", try feature_access.renderPlainRoutes(g.arena, g.names, g.auth));
+        try g.write("routes_test.zig", try feature_access.renderPlainRoutesTest(g.arena, g.names, g.auth));
+        if (!g.api) {
+            try g.write("views/index.html", try g.fill(if (g.hasLayout()) plain.page else plain.document));
+            try g.linkFromNavBar();
+        }
+        try g.wire();
+        say(
+            \\
+            \\Done! Next:
+            \\  spider dev       then open /{s} ({s}; it rebuilds on save)
+            \\  spider routes    what got registered, and who may call it
+            \\  access           src/features/{s}/routes.zig
+            \\
+        , .{ g.names.plural, if (g.api) "its JSON" else "its page", g.names.plural });
+    }
+
+    /// Whether the app has a layout a page can extend (`app`, or `layout` in
+    /// an app without the shell).
+    fn hasLayout(g: Generator) bool {
+        for ([_][]const u8{ ui_components.app_layout, "src/shared/layouts/layout.html", "src/shared/templates/layout.html" }) |path| {
+            if (g.app.read(path) != null) return true;
+        }
+        return false;
     }
 
     /// A folder or a component of the same name would be overwritten, or would
     /// not compile.
     fn refuseWhatExists(g: Generator) !void {
         if (g.root.access(g.io, g.folder, .{})) |_| fail("{s} already exists", .{g.folder}) else |_| {}
-        if (g.api) return;
+        // Only the CRUD screens have components (<BookCard>, ...).
+        if (g.api or !g.table) return;
         for (views) |view| {
             const name = std.fs.path.basename(try g.fill(view.path));
             if (!std.ascii.isUpper(name[0])) continue;
@@ -190,7 +239,7 @@ const Generator = struct {
             .{ "{{content}}", if (in_app_shell) list else "<main class=\"mx-auto max-w-2xl p-8\">\n    " ++ list ++ "\n</main>" },
         });
         const filled = try renderNames(g.arena, named, g.names);
-        return if (std.mem.indexOf(u8, filled, "{{db_module}}") == null) filled else auth_local.forDatabase(g.arena, filled, g.db);
+        return if (std.mem.indexOf(u8, filled, "{{db_module}}") == null) filled else auth_local.forDatabase(g.arena, filled, g.db.?);
     }
 
     const list = "<{{Type}}List {{plural}}=\"{ {{plural}} }\" />";
@@ -247,10 +296,12 @@ test "every placeholder of every template is filled" {
         .folder = "src/features/order_items",
         .api = false,
         .db = .sqlite,
+        .table = true,
         .auth = .none,
     };
 
     inline for (code ++ views) |file| try t.expect(std.mem.indexOf(u8, try g.fill(file.text), "{{") == null);
+    inline for (.{ plain.mod, plain.controller, plain.controller_api, plain.page, plain.document }) |text| try t.expect(std.mem.indexOf(u8, try g.fill(text), "{{") == null);
     inline for (.{ controller, controller_api, migration_sqlite, migration_pg }) |text| try t.expect(std.mem.indexOf(u8, try g.fill(text), "{{") == null);
     try t.expect(std.mem.indexOf(u8, try g.fill(code[2].text), "WHERE id = ?1") != null);
     try t.expectEqualStrings("extends \"layout\"\n\n<main class=\"mx-auto max-w-2xl p-8\">\n    <OrderItemList order_items=\"{ order_items }\" />\n</main>\n", try g.fill(views[0].text));

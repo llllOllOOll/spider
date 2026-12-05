@@ -9,6 +9,7 @@ const renderNames = @import("feature.zig").renderNames;
 const routes_tmpl = @embedFile("templates/feature/routes.zig.template");
 const routes_api_tmpl = @embedFile("templates/feature/routes.zig.api.template");
 const routes_test_tmpl = @embedFile("templates/feature/routes_test.zig.template");
+const plain_routes_tmpl = @embedFile("templates/feature/plain/routes.zig.template");
 
 /// What the app's routes are behind, read from src/main.zig: what decides
 /// the access a generated feature declares.
@@ -64,6 +65,12 @@ fn accessLabel(allocator: std.mem.Allocator, auth: Auth, plural: []const u8) ![]
 pub fn renderRoutes(arena: std.mem.Allocator, names: Names, auth: Auth, api: bool) ![]const u8 {
     const tmpl = if (api) routes_api_tmpl else routes_tmpl;
     return renderNames(arena, try std.mem.replaceOwned(u8, arena, tmpl, "{{defaults}}", defaultsLines(auth)), names);
+}
+
+/// routes.zig of a feature without a table (`--no-db`): its one page, with
+/// the same defaults() as a feature with one.
+pub fn renderPlainRoutes(arena: std.mem.Allocator, names: Names, auth: Auth) ![]const u8 {
+    return renderNames(arena, try std.mem.replaceOwned(u8, arena, plain_routes_tmpl, "{{defaults}}", defaultsLines(auth)), names);
 }
 
 /// For `spider g auth`: each feature whose routes.zig still has the
@@ -140,6 +147,7 @@ const html_routes = [_][2][]const u8{
     .{ "GET", "" },         .{ "GET", "/new" },         .{ "GET", "/:id/edit" },
     .{ "POST", "/create" }, .{ "POST", "/:id/update" }, .{ "POST", "/:id/delete" },
 };
+const plain_routes = [_][2][]const u8{.{ "GET", "" }};
 const api_routes = [_][2][]const u8{
     .{ "GET", "" }, .{ "GET", "/:id" }, .{ "POST", "" }, .{ "PUT", "/:id" }, .{ "DELETE", "/:id" },
 };
@@ -147,9 +155,18 @@ const api_routes = [_][2][]const u8{
 /// routes_test.zig: the access table matching routes.zig as generated
 /// (what defaults() gives for the app's auth, "-" without).
 pub fn renderRoutesTest(arena: std.mem.Allocator, names: Names, auth: Auth, api: bool) ![]const u8 {
+    return routesTest(arena, names, auth, if (api) &api_routes else &html_routes);
+}
+
+/// routes_test.zig of a feature without a table.
+pub fn renderPlainRoutesTest(arena: std.mem.Allocator, names: Names, auth: Auth) ![]const u8 {
+    return routesTest(arena, names, auth, &plain_routes);
+}
+
+fn routesTest(arena: std.mem.Allocator, names: Names, auth: Auth, routes: []const [2][]const u8) ![]const u8 {
     const access = try accessLabel(arena, auth, names.plural);
     var rows: std.ArrayList(u8) = .empty;
-    for (if (api) api_routes[0..] else html_routes[0..]) |route| {
+    for (routes) |route| {
         try rows.print(arena, "        .{{ \"{s}\", \"/{s}{s}\", \"{s}\" }},\n", .{ route[0], names.plural, route[1], access });
     }
     return renderNames(arena, try std.mem.replaceOwned(u8, arena, routes_test_tmpl, "{{rows}}", rows.items), names);
@@ -194,7 +211,7 @@ test "renderRoutes: defaults() active only when the app has auth" {
 }
 
 test "every generated route is in the table, and the other way around" {
-    inline for (.{ .{ routes_tmpl, html_routes }, .{ routes_api_tmpl, api_routes } }) |kind| {
+    inline for (.{ .{ routes_tmpl, html_routes }, .{ routes_api_tmpl, api_routes }, .{ plain_routes_tmpl, plain_routes } }) |kind| {
         var registered: usize = 0;
         inline for (.{ ".get(\"", ".post(\"", ".put(\"", ".delete(\"" }) |call| registered += std.mem.count(u8, kind[0], call);
         try t.expectEqual(kind[1].len, registered);

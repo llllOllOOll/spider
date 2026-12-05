@@ -1,13 +1,13 @@
 <!DOCTYPE html>
 <html lang="en">
-  <head>
+<head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{app_name}}</title>
-  </head>
-  <body>
+</head>
+<body>
     <Hello name="{ name }">
-      <p>Edit views/home.html. A file in views/ named like a tag is a component: Card.html is &lt;Card /&gt;.</p>
+        <p>Edit src/features/home/views/index.html. A file named like a tag is a component: Hello.html is &lt;Hello /&gt;.</p>
     </Hello>
-  </body>
+</body>
 </html>

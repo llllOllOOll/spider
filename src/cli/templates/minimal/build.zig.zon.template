@@ -7,7 +7,7 @@
     .paths = .{
         "build.zig",
         "build.zig.zon",
+        "spider.config.zig",
         "src",
-        "views",
     },
 }

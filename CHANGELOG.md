@@ -62,6 +62,11 @@ used.
   CSS it said the app "was generated before UI kits and uses daisyUI
   classes"; now it points to `spider add tailwind`, and `spider ui use`
   refuses there (its `src/ui.css` would be read by nothing).
+- **`spider g` refuses an option it does not have** (exit 2) instead of
+  warning and going on: a mistyped `--no-db` would have generated a table.
+- **`spider g feature` in a `--minimal` project writes pages, not JSON.**
+  A project was taken for an API one when it had no `src/shared` folder;
+  now it is one when it has no template under `src/` at all.
 - **`spider dev` shows a template's error as one line**:
   `src/features/home/views/index.html:8: view "home/index": prop `year`
   of <BookCard> is int; "nineteen" is not`, without the line of Spider
@@ -434,6 +439,12 @@ used.
   each whole page), `bin/` and `public/css/` in `.gitignore`, and
   `bin/tailwindcss` itself. It changes nothing in an app with Tailwind,
   and prints the lines to add when `build.zig` was changed by hand.
+- **`spider g feature <name> --no-db`**: a feature without a table, its
+  routes and their access test, a controller and one page at `/<name>`
+  (JSON with `--api`), linked from the menu. It is what the command does
+  in a project without a database (`--no-db`, `--minimal`), where it used
+  to refuse. The page extends the app's layout, or is a whole document in
+  an app without one.
 - **`spider fmt`** indents the templates: four spaces for each level of
   elements, components and `if` / `for` blocks, the children of `<html>`
   at the left as in the generated layouts. Only the spaces at the start of
@@ -466,10 +477,11 @@ used.
 - **A guide to clean code in a Spider app** (`docs/guides/clean-code.md`,
   shipped with the package), with its rules in `llms.txt` and in the
   `AGENTS.md` that `spider new` writes.
-- **`spider new <name> --minimal`**: `build.zig`, `src/main.zig` with one
-  route and its handler, and `views/` with a page and a component that
-  declares its props. No database, features, Tailwind or Docker;
-  `spider dev` works on it. It takes no other option.
+- **`spider new <name> --minimal`**: the `src/main.zig` every project
+  has, one feature (`src/features/home`: a route, a page and a component
+  that declares its props) and its tests, laid out as the clean code guide
+  says. No database, Tailwind or Docker; `spider dev` and `zig build test`
+  work on it. It takes no other option.
 - **A call to a component that does not exist fails the build.** Under
   `c.view` and `c.viewFragment`, `<BookCrad />` with no `BookCrad.html`,
   `book_crad.html` or inline definition is a compile error at the line of

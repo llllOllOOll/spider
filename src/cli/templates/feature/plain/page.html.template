@@ -1,0 +1,4 @@
+extends "{{layout}}"
+
+<h1>{ title }</h1>
+<p>Edit src/features/{{plural}}/views/index.html.</p>

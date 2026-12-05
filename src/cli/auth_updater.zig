@@ -54,16 +54,22 @@ pub fn transform(
     var result = try allocator.dupe(u8, existing);
     errdefer allocator.free(result);
 
-    // main() without a database has no use for its Init: the provider has.
-    const unused = "pub fn main(_: std.process.Init) !void {\n";
-    if (std.mem.indexOf(u8, result, unused)) |at| {
+    // main() without a database has no use for its Init (`spider new
+    // --minimal` leaves it out): the provider has.
+    for ([_][]const u8{ "pub fn main(_: std.process.Init) !void {\n", "pub fn main() !void {\n" }) |unused| {
+        const at = std.mem.indexOf(u8, result, unused) orelse continue;
+        // Without a parameter, main.zig had no use for std either.
+        const std_import = "const std = @import(\"std\");\n";
+        const needs_std = std.mem.indexOf(u8, result, std_import) == null and std.mem.indexOf(u8, unused, "Init") == null;
         const r = try std.mem.concat(allocator, u8, &.{
+            if (needs_std) std_import else "",
             result[0..at],
             "pub fn main(init: std.process.Init) !void {\n    const allocator = init.arena.allocator();\n\n",
             result[at + unused.len ..],
         });
         allocator.free(result);
         result = r;
+        break;
     }
 
     // Projects of before silence allocator/io and keep the db lines commented.
@@ -210,6 +216,26 @@ test "transform: the main() of spider new, with a database and without" {
         ) != null);
         try t.expect(std.mem.indexOf(u8, out, "        .use(keycloak_auth.middleware())\n        .mount(features)") != null);
     }
+}
+
+test "transform: the main() of spider new --minimal gets its Init and std" {
+    const minimal =
+        \\const spider = @import("spider");
+        \\const features = @import("features");
+        \\
+        \\pub fn main() !void {
+        \\    var app = spider.app(.{});
+        \\    defer app.deinit();
+        \\
+        \\    try app
+        \\        .mount(features)
+        \\
+    ;
+    const out = try transform(t.allocator, minimal, "keycloak", kc_config, false);
+    defer t.allocator.free(out);
+    try t.expect(std.mem.startsWith(u8, out, "const std = @import(\"std\");\nconst spider = @import(\"spider\");\n"));
+    try t.expect(std.mem.indexOf(u8, out, "pub fn main(init: std.process.Init) !void {\n    const allocator = init.arena.allocator();\n\n") != null);
+    try t.expect(std.mem.indexOf(u8, out, "spider.keycloak.Keycloak.init(allocator, init.io, keycloak_config)") != null);
 }
 
 test "transform: the provider goes to the server that listens, not to one that only migrates" {

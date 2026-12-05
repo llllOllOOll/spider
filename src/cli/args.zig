@@ -98,7 +98,7 @@ pub const NewOptions = struct {
     api: bool = false,
     no_db: bool = false,
     pg: bool = false,
-    /// --minimal: build.zig, src/main.zig and views/, nothing else.
+    /// --minimal: main.zig, one feature with a page and a component, its tests.
     minimal: bool = false,
 };
 
@@ -210,20 +210,22 @@ pub fn commandHelp(cmd: Command) []const u8 {
         \\  --pwa             Installable PWA: manifest, service worker, icons
         \\                    (same as `spider add pwa` afterwards)
         \\  --skip-downloads  Don't download tailwindcss, alpine, htmx, icons now
-        \\  --minimal         Only build.zig, src/main.zig (a route and its handler)
-        \\                    and views/ (a page and a component): no database,
-        \\                    features, Tailwind or Docker. Takes no other option.
+        \\  --minimal         Only src/main.zig, one feature (src/features/home: a
+        \\                    route, a page and a component) and its tests: no
+        \\                    database, Tailwind or Docker. Takes no other option.
         \\
         ,
         .generate =>
         \\Usage: spider generate <subcommand> [options]   (alias: spider g)
         \\
         \\Subcommands:
-        \\  feature <name> [--api]
+        \\  feature <name> [--api] [--no-db]
         \\      CRUD feature: src/features/<name>/ (controller, model, repository,
         \\      views, routes.zig), a migration. --api for JSON. The routes are
         \\      mounted by mount(features) in src/main.zig; nothing to edit there.
         \\      The app applies the migration when it starts (or `spider migrate`).
+        \\      --no-db, and in an app without a database: no table; its routes,
+        \\      a controller and one page at /<name> (JSON with --api).
         \\  auth [--api] [--provider=keycloak]
         \\      Login with the app's own users: a users table, sign in, sign up
         \\      and sign out (src/features/auth/), and their tests. Passwords

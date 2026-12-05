@@ -1,0 +1,7 @@
+pub const controller = @import("controller.zig");
+pub const routes = @import("routes.zig");
+
+test {
+    @import("std").testing.refAllDecls(@This());
+    _ = @import("routes_test.zig");
+}

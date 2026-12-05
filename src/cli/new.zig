@@ -236,10 +236,17 @@ fn renderAgentsMd(allocator: std.mem.Allocator, app_name: []const u8, api_only: 
     defer allocator.free(variant);
     var port_buf: [5]u8 = undefined;
     const port = std.fmt.bufPrint(&port_buf, "{d}", .{pgPort(app_name)}) catch unreachable;
+    const api = if (api_only) " --api" else "";
+    const what = if (api_only) "JSON at /<name>" else "one page";
+    const feature_rows = if (no_db)
+        try std.fmt.allocPrint(allocator, "| New feature (`post` or `posts`: the same): routes, a controller, {s}; no table, the app has no database | `spider g feature <name>{s}` |\n", .{ what, api })
+    else
+        try std.fmt.allocPrint(allocator, "| New CRUD feature (`post` or `posts`: the same) | `spider g feature <name>{s}` |\n| New feature without a table (routes, a controller, {s}) | `spider g feature <name>{s} --no-db` |\n", .{ api, what, api });
+    defer allocator.free(feature_rows);
     const vars = [_][2][]const u8{
         .{ "{{app_name}}", app_name },
         .{ "{{variant}}", variant },
-        .{ "{{feature_api_flag}}", if (api_only) " --api" else "" },
+        .{ "{{feature_rows}}", feature_rows },
         .{ "{{migrate_command}}", if (no_db) "" else "| Apply migrations | `spider migrate` |\n" },
         .{ "{{extra_commands}}", if (!no_db and use_pg) "| First-time setup | `docker compose up -d db` |\n" else "" },
         .{ "{{core_db_line}}", if (no_db) "" else if (use_pg) "\n  db/migrations/          SQL files, built into the binary (build.zig: spider.addMigrations)" else "\n  db/migrations.zig       migration list (+ SQL files in db/migrations/)" },
@@ -354,14 +361,27 @@ fn buildZigTemplate(api_only: bool, no_db: bool, use_pg: bool) []const u8 {
 /// The src/main.zig of a new project: the same one function in all of them,
 /// with its database and the error handler of its kind. Caller owns it.
 fn renderMain(allocator: std.mem.Allocator, api_only: bool, no_db: bool, use_pg: bool) ![]u8 {
+    return fillMain(allocator, api_only, no_db, use_pg, true);
+}
+
+/// The main.zig of `--minimal`: the one of a project without a database,
+/// with no parameter, since nothing in it uses the process's Init.
+fn renderMinimalMain(allocator: std.mem.Allocator) ![]u8 {
+    return fillMain(allocator, false, true, false, false);
+}
+
+/// main.zig; `takes_init` false leaves out the Init (and std) a project
+/// without a database does not use.
+fn fillMain(allocator: std.mem.Allocator, api_only: bool, no_db: bool, use_pg: bool, takes_init: bool) ![]u8 {
     return fill(allocator, main_zig_tmpl, &.{
+        .{ "{{std}}", if (takes_init) "const std = @import(\"std\");\n" else "" },
         .{ "{{imports}}", if (no_db)
             "const features = @import(\"features\");\n"
         else if (use_pg)
             "const core = @import(\"core\");\nconst features = @import(\"features\");\nconst db = spider.pg;\n"
         else
             "const core = @import(\"core\");\nconst features = @import(\"features\");\nconst db = spider.sqlite;\n" },
-        .{ "{{init}}", if (no_db) "_" else "init" },
+        .{ "{{params}}", if (!takes_init) "" else if (no_db) "_: std.process.Init" else "init: std.process.Init" },
         .{
             "{{database}}",
             if (no_db) "" else
@@ -524,17 +544,26 @@ fn writeFile(io: std.Io, dir: std.Io.Dir, path: []const u8, content: []const u8)
     try writer.interface.flush();
 }
 
+/// The files of `--minimal` besides src/main.zig and src/app_test.zig, which
+/// are the ones a project without a database gets. The feature is laid out
+/// as every feature is; only its page and its controller are its own.
 const minimal_files = .{
     .{ "build.zig", @embedFile("templates/minimal/build.zig.template") },
     .{ "build.zig.zon", @embedFile("templates/minimal/build.zig.zon.template") },
-    .{ "src/main.zig", @embedFile("templates/minimal/main.zig.template") },
-    .{ "views/home.html", @embedFile("templates/minimal/home.html.template") },
-    .{ "views/Hello.html", @embedFile("templates/minimal/Hello.html.template") },
+    .{ "spider.config.zig", spider_config_tmpl },
+    .{ "src/features/mod.zig", features_mod_tmpl },
+    .{ "src/features/home/mod.zig", home_mod_tmpl },
+    .{ "src/features/home/routes.zig", home_routes_tmpl },
+    .{ "src/features/home/routes_test.zig", home_routes_test_tmpl },
+    .{ "src/features/home/controller.zig", @embedFile("templates/minimal/controller.zig.template") },
+    .{ "src/features/home/views/index.html", @embedFile("templates/minimal/index.html.template") },
+    .{ "src/features/home/views/Hello.html", @embedFile("templates/minimal/Hello.html.template") },
     .{ ".gitignore", @embedFile("templates/minimal/.gitignore.template") },
 };
 
-/// `spider new <name> --minimal`: a route in src/main.zig, a page and a
-/// component in views/, and the build that checks and embeds them.
+/// `spider new <name> --minimal`: main.zig as in every project, one feature
+/// with a page and a component, its tests, and the build that checks and
+/// embeds the templates. No database, Tailwind or Docker.
 pub fn runMinimal(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8) !void {
     const cwd = std.Io.Dir.cwd();
     cwd.createDir(io, app_name, .default_dir) catch |err| {
@@ -558,12 +587,17 @@ pub fn runMinimal(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8
     defer allocator.free(zon_safe_name);
 
     std.debug.print("Creating {s}...\n", .{app_name});
+    const main_zig = try renderMinimalMain(allocator);
+    defer allocator.free(main_zig);
+    try writeMinimal(io, project_dir, app_name, "src/main.zig", main_zig);
     inline for (minimal_files) |f| {
         const content = try render(allocator, f[1], app_name, zon_safe_name, fingerprint, "", "false");
         defer allocator.free(content);
-        try writeFile(io, project_dir, f[0], content);
-        std.debug.print("  create  {s}/{s}\n", .{ app_name, f[0] });
+        try writeMinimal(io, project_dir, app_name, f[0], content);
     }
+    const app_test = try renderAppTest(allocator, false, true, false);
+    defer allocator.free(app_test);
+    try writeMinimal(io, project_dir, app_name, "src/app_test.zig", app_test);
 
     std.debug.print("Fetching Spider {s}...\n", .{spider_ref});
     try runZigFetch(io, allocator, app_name);
@@ -574,16 +608,28 @@ pub fn runMinimal(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8
     std.debug.print("  zig build run        ← or: one build, one run\n", .{});
 }
 
-test "new --minimal: a route, a page and a component, built with addTemplates" {
+fn writeMinimal(io: std.Io, project_dir: std.Io.Dir, app_name: []const u8, path: []const u8, content: []const u8) !void {
+    try writeFile(io, project_dir, path, content);
+    std.debug.print("  create  {s}/{s}\n", .{ app_name, path });
+}
+
+test "new --minimal: one feature, built with addTemplates and tested" {
     const has = std.mem.indexOf;
+    const main_zig = try renderMinimalMain(std.testing.allocator);
+    defer std.testing.allocator.free(main_zig);
+    try std.testing.expect(std.mem.startsWith(u8, main_zig, "const spider = @import(\"spider\");\n"));
+    try std.testing.expect(has(u8, main_zig, "pub fn main() !void {\n") != null);
+    try std.testing.expect(has(u8, main_zig, "{{") == null);
     inline for (minimal_files) |f| {
         if (comptime std.mem.eql(u8, f[0], "build.zig")) {
-            try std.testing.expect(has(u8, f[1], "addTemplates(b, spider_dep, \"views\")") != null);
+            try std.testing.expect(has(u8, f[1], "addTemplates(b, spider_dep, \"src\")") != null);
+            try std.testing.expect(has(u8, f[1], "b.path(\"src/features/mod.zig\")") != null);
+            try std.testing.expect(has(u8, f[1], "b.path(\"src/app_test.zig\")") != null);
             try std.testing.expect(has(u8, f[1], "devStep(") != null);
         }
-        if (comptime std.mem.eql(u8, f[0], "src/main.zig"))
-            try std.testing.expect(has(u8, f[1], "c.view(\"home\", .{ .name = \"World\" }, .{})") != null);
-        if (comptime std.mem.eql(u8, f[0], "views/Hello.html"))
+        if (comptime std.mem.eql(u8, f[0], "src/features/home/controller.zig"))
+            try std.testing.expect(has(u8, f[1], "c.view(\"home/index\", .{ .name = \"World\" }, .{})") != null);
+        if (comptime std.mem.eql(u8, f[0], "src/features/home/views/Hello.html"))
             try std.testing.expect(std.mem.startsWith(u8, f[1], "-- props: name!\n"));
     }
 }

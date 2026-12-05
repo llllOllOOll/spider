@@ -139,7 +139,7 @@ where both I/O backends run at full speed.
 spider new myapp          # HTML views + SQLite; --pg, --no-db, --api, --pwa, --ui=tailwind, --minimal
 cd myapp
 spider dev                # http://localhost:3000, rebuilt and reloaded as you edit
-spider g feature posts    # a CRUD feature in src/features/posts/ + a migration
+spider g feature posts    # a CRUD feature in src/features/posts/ + a migration (--no-db: no table, one page)
 ```
 
 A minimal app by hand:
@@ -1431,10 +1431,11 @@ spider new myapp --ui=tailwind        # UI kit: daisyui (default) or tailwind
 spider new myapp --pwa                # installable PWA
 spider new myapp --skip-downloads     # don't download tailwindcss, alpine, htmx, icons now
 spider new myapp --htmx=2             # htmx 2 instead of 4
-spider new myapp --minimal            # build.zig, src/main.zig, views/: nothing else
+spider new myapp --minimal            # main.zig, one feature and its tests: nothing else
 
 # Generate code (alias: spider g)
 spider g feature posts                # CRUD feature + migration (JSON in an API project); `post` is the same
+spider g feature about --no-db        # no table: routes, a controller, one page (the default in an app without a database)
 spider g auth [--provider=keycloak] [--api]
 
 spider migrate                        # apply the pending migrations (modules', then the app's)

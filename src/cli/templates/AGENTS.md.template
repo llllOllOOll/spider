@@ -17,9 +17,7 @@
 | Develop (http://localhost:3000): rebuild, restart and reload the browser on save | `spider dev` (`--port N`) |
 | Run once | `zig build run` |
 | Tests | `zig build test` (see "Tests" below) |
-| New CRUD feature (`post` or `posts`: the same) | `spider g feature <name>`{{feature_api_flag}} |
-{{migrate_command}}| Check the conventions below (file:line + fix) | `spider check` (`--strict`: warnings fail too) |
-| Indent the templates (4 spaces a level) / only list them | `spider fmt` / `spider fmt --check` |
+{{feature_rows}}{{migrate_command}}| Check the conventions below (file:line + fix) | `spider check` (`--strict`: warnings fail too) |
 | Indent the templates (4 spaces a level) / only list them | `spider fmt` / `spider fmt --check` |
 | List routes and their access | `spider routes` (`--json` for tools) |
 | Fail on routes without access (app with auth) | `spider routes --check` |

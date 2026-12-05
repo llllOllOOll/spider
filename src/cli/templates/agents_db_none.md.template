@@ -1,6 +1,5 @@
-
 ## Database
 
-None (created with `--no-db`), so `spider g feature` refuses: a feature keeps
-its records in a table. Write features by hand (routes.zig +
-controller.zig + mod.zig, see "Routes and access"), or add a database first.
+None (created with `--no-db`), so `spider g feature <name>` writes a feature
+without a table: its routes, their access test, a controller and one page.
+Data the app keeps needs a database first.
