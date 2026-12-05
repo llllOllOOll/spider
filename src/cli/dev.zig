@@ -23,6 +23,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 const fs_utils = @import("fs_utils.zig");
+const dev_errors = @import("dev_errors.zig");
 
 /// The variable the build's notify tool reads (src/dev_notify_tool.zig).
 pub const built_env = "SPIDER_DEV_BUILT";
@@ -147,9 +148,9 @@ pub const incremental_supported = builtin.os.tag == .linux and builtin.cpu.arch 
 pub const build_cache_dir = ".zig-cache/dev";
 
 const default_build_argv: []const []const u8 = if (incremental_supported)
-    &.{ "zig", "build", "dev", "--watch", "-fincremental", "--cache-dir", build_cache_dir }
+    &.{ "zig", "build", "dev", "--watch", "-fincremental", "--cache-dir", build_cache_dir, "--error-style", "minimal", "--summary", "line" }
 else
-    &.{ "zig", "build", "dev", "--watch", "--cache-dir", build_cache_dir };
+    &.{ "zig", "build", "dev", "--watch", "--cache-dir", build_cache_dir, "--error-style", "minimal", "--summary", "line" };
 
 test "the build of spider dev has a cache of its own, inside the project's" {
     var found = false;
@@ -209,12 +210,19 @@ const Proc = struct {
     exited: std.atomic.Value(bool) = .init(false),
     term: std.process.Child.Term = .{ .unknown = 0 },
     waiter: Io.Future(void) = undefined,
+    /// The task showing the process's error output, when it is piped.
+    output: ?Io.Future(void) = null,
 
     fn start(io: Io, gpa: std.mem.Allocator, options: std.process.SpawnOptions) !*Proc {
         const proc = try gpa.create(Proc);
         errdefer gpa.destroy(proc);
         proc.* = .{ .child = try std.process.spawn(io, options), .pid = undefined };
         proc.pid = proc.child.id.?;
+        // The error output is the task's to read and close, not wait()'s.
+        if (proc.child.stderr) |file| {
+            proc.child.stderr = null;
+            proc.output = io.concurrent(showBuildOutput, .{ io, file }) catch null;
+        }
         proc.waiter = io.concurrent(waitFor, .{ io, proc }) catch |err| {
             proc.child.kill(io);
             return err;
@@ -243,9 +251,37 @@ const Proc = struct {
             if (!proc.hasExited()) std.posix.kill(proc.pid, .KILL) catch {};
         }
         proc.waiter.await(io);
+        if (proc.output) |*output| output.await(io);
         gpa.destroy(proc);
     }
 };
+
+/// Copies the build's error output to ours, a template's error as one line
+/// (dev_errors.zig).
+fn showBuildOutput(io: Io, file: Io.File) void {
+    defer file.close(io);
+    var buf: [16 * 1024]u8 = undefined;
+    var reader = file.readerStreaming(io, &buf);
+    var filter: dev_errors.Filter = .{};
+    while (true) {
+        const line = reader.interface.takeDelimiter('\n') catch |err| switch (err) {
+            error.StreamTooLong => {
+                // Longer than the buffer: as it is.
+                std.debug.print("{s}", .{reader.interface.buffered()});
+                reader.interface.tossBuffered();
+                continue;
+            },
+            else => return,
+        } orelse return;
+        if (filter.line(std.mem.trimEnd(u8, line, "\r"))) |shown| std.debug.print("{s}\n", .{shown});
+    }
+}
+
+/// The build `spider dev` watches, its error output going through
+/// showBuildOutput.
+fn startBuild(io: Io, gpa: std.mem.Allocator, argv: []const []const u8, root: Io.Dir, env: *const std.process.Environ.Map) !*Proc {
+    return Proc.start(io, gpa, .{ .argv = argv, .cwd = .{ .dir = root }, .environ_map = env, .stderr = .pipe });
+}
 
 /// Whether two files hold the same bytes. This is how a new build is told
 /// from the same one reported again: the incremental linker rewrites the
@@ -398,13 +434,14 @@ pub fn supervise(
         try app_environ.put(app_port_env, std.fmt.bufPrint(&port_buf, "{d}", .{port}) catch unreachable);
     }
 
-    const build_argv = opts.build_argv orelse default_build_argv;
+    // Piped, the build would drop its colors: asked for when ours are seen.
+    var colored_argv: [default_build_argv.len + 2][]const u8 = undefined;
+    @memcpy(colored_argv[0..default_build_argv.len], default_build_argv);
+    colored_argv[default_build_argv.len..][0..2].* = .{ "--color", "on" };
+    const in_terminal = Io.File.stderr().isTty(io) catch false;
+    const build_argv = opts.build_argv orelse if (in_terminal) &colored_argv else default_build_argv;
     say(opts, "building ({s})", .{if (opts.build_argv == null and incremental_supported) "incremental" else "watch"});
-    var build = Proc.start(io, gpa, .{
-        .argv = build_argv,
-        .cwd = .{ .dir = root },
-        .environ_map = &build_env,
-    }) catch |err| {
+    var build = startBuild(io, gpa, build_argv, root, &build_env) catch |err| {
         std.debug.print("error: could not start `{s}`: {s}\n", .{ build_argv[0], @errorName(err) });
         return err;
     };
@@ -546,11 +583,7 @@ pub fn supervise(
                 listed_files = now_files;
                 say(opts, "a template or a migration was added or removed: starting the build again (it lists them when configured)", .{});
                 build.stop(io, gpa, opts.grace_ms);
-                build = Proc.start(io, gpa, .{
-                    .argv = build_argv,
-                    .cwd = .{ .dir = root },
-                    .environ_map = &build_env,
-                }) catch |err| {
+                build = startBuild(io, gpa, build_argv, root, &build_env) catch |err| {
                     std.debug.print("error: could not start `{s}`: {s}\n", .{ build_argv[0], @errorName(err) });
                     return err;
                 };

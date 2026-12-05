@@ -56,6 +56,13 @@ used.
 
 ### Fixed
 
+- **`spider dev` shows a template's error as one line**:
+  `src/features/home/views/index.html:8: view "home/index": prop `year`
+  of <BookCard> is int; "nineteen" is not`, without the line of Spider
+  that raised it, its code, where it was called from and the reference
+  trace. The build runs with `--error-style minimal --summary line`, so
+  any other error comes without the compiler's command line and the build
+  tree; colors stay in a terminal.
 - **A template's error is on the line of the call that is wrong.** With
   several calls to one component, a literal of the wrong type or a
   required prop left out was reported on the line of the first call.

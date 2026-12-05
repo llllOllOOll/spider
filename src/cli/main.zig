@@ -177,6 +177,7 @@ pub fn main(init: std.process.Init) !void {
 
 test {
     _ = cli_args;
+    _ = @import("dev_errors.zig");
     _ = @import("feature.zig");
     _ = @import("feature_access.zig");
     _ = @import("names.zig");
