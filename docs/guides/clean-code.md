@@ -147,6 +147,9 @@ pub fn find(arena: Allocator, id: i64) !?Product {
 - Every component starts with `-- props:` (`spider check`:
   `component-no-props`). More than eight props is usually two components.
 - A template has at most 60 lines.
+- Four spaces for each level of elements and of `if` / `for` blocks:
+  `spider fmt` writes them (`spider fmt --check` in CI). An HTML
+  formatter reads `if (...) {` as text and undoes the indentation inside it.
 - Attributes in one order: what the element is (`class`, `type`, `name`,
   `aria-label`), its data, htmx, Alpine.
 - One form for creating and editing.

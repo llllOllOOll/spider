@@ -19,6 +19,7 @@ pub const Command = enum {
     remove,
     check,
     clean,
+    fmt,
     dev,
     install,
     update,
@@ -40,6 +41,7 @@ pub const Command = enum {
             .{ "remove", .remove },
             .{ "check", .check },
             .{ "clean", .clean },
+            .{ "fmt", .fmt },
             .{ "dev", .dev },
             .{ "install", .install },
             .{ "update", .update },
@@ -173,6 +175,7 @@ pub const overview =
     \\  remove pwa            Remove the PWA (and unregister it from browsers)
     \\  check                 Check the app follows Spider's conventions; --modules: its modules are ready
     \\  clean                 Free the disk the build cache took (--all: the whole .zig-cache)
+    \\  fmt                   Indent the templates (four spaces a level); --check: only list them
     \\  dev                   Build, run, and restart the app after every successful build
     \\  install               Download frontend assets (tailwindcss, alpine, htmx, icons)
     \\  update                Update the spider dependency in this project
@@ -330,6 +333,22 @@ pub fn commandHelp(cmd: Command) []const u8 {
         \\the layouts' <head> block, and replaces public/sw.js with one that
         \\clears its caches and unregisters itself in browsers that installed
         \\the app (deleting sw.js would leave them running the old one).
+        \\
+        ,
+        .fmt =>
+        \\Usage: spider fmt [--check] [path ...]
+        \\       spider fmt --stdin
+        \\
+        \\Indents the templates: four spaces for each level of elements,
+        \\components and `if` / `for` blocks. Only the spaces at the start of
+        \\a line change; lines inside <pre>, <textarea>, <script>, <style> and
+        \\comments are kept as written. Without paths: every .html under src/
+        \\(and views/, in projects of before).
+        \\
+        \\Options:
+        \\  --check   List the templates that are not formatted and exit with 1;
+        \\            change nothing
+        \\  --stdin   Format what comes in and write it out (for an editor)
         \\
         ,
         .clean =>

@@ -18,6 +18,7 @@ const pwa_mod = @import("pwa.zig");
 const check_mod = @import("check.zig");
 const dev = @import("dev.zig");
 const clean_cmd = @import("clean.zig");
+const fmt_cmd = @import("fmt_cmd.zig");
 
 const version = @import("version.zig").version;
 
@@ -152,6 +153,16 @@ pub fn main(init: std.process.Init) !void {
             const code = try clean_cmd.run(io, allocator, mode);
             if (code != 0) std.process.exit(code);
         },
+        .fmt => {
+            var bad: []const u8 = "";
+            var paths: [64][]const u8 = undefined;
+            const options = fmt_cmd.parse(rest, &paths, &bad) catch |err| switch (err) {
+                error.UnknownOption => usageError("unknown option '{s}' for `spider fmt` (see `spider fmt --help`)", .{bad}),
+                error.StdinTakesNoPath => usageError("--stdin formats what comes in: no path ('{s}')", .{bad}),
+            };
+            const code = try fmt_cmd.run(io, allocator, options);
+            if (code != 0) std.process.exit(code);
+        },
         .add, .remove => {
             const code = try pwa_mod.run(io, allocator, cmd == .add, rest);
             if (code != 0) std.process.exit(code);
@@ -177,7 +188,9 @@ pub fn main(init: std.process.Init) !void {
 
 test {
     _ = cli_args;
+    _ = @import("fmt_cmd.zig");
     _ = @import("dev_errors.zig");
+    _ = @import("template_fmt.zig");
     _ = @import("feature.zig");
     _ = @import("feature_access.zig");
     _ = @import("names.zig");

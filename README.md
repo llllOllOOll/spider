@@ -1443,6 +1443,7 @@ spider migrate                        # apply the pending migrations (modules', 
 spider routes                         # method, path, access, flags
 spider routes --json | --check | --lock | --diff
 spider check [--strict]               # conventions report with file:line and fix
+spider fmt [--check] [path ...]       # indent the templates (4 spaces a level); --stdin for an editor
 
 # Frontend
 spider ui                             # the UI kit; spider ui use tailwind|daisyui [--force]

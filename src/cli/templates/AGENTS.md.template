@@ -19,6 +19,7 @@
 | Tests | `zig build test` (see "Tests" below) |
 | New CRUD feature (`post` or `posts`: the same) | `spider g feature <name>`{{feature_api_flag}} |
 {{migrate_command}}| Check the conventions below (file:line + fix) | `spider check` (`--strict`: warnings fail too) |
+| Indent the templates (4 spaces a level) / only list them | `spider fmt` / `spider fmt --check` |
 | List routes and their access | `spider routes` (`--json` for tools) |
 | Fail on routes without access (app with auth) | `spider routes --check` |
 | Snapshot / compare the route table | `spider routes --lock` / `spider routes --diff` |
@@ -60,6 +61,8 @@ bring it to them.
 - Whole domain names: `Product` is one, `products` are many. No `utils`,
   `helpers` or `service` files.
 - A handler fits in 20 lines, a function in 70, a template in 60. Return early.
+- Templates are indented four spaces a level, `if`/`for` blocks too: `spider fmt`
+  writes it (an HTML formatter undoes the indentation inside `if (...) {`).
 - A comment says why; names say what. Nothing unused, commented out or "for
   later" (but keep the commented `defaults()` of a generated `routes.zig`:
   `spider g auth` uses it). Extract on the third repetition, not before.

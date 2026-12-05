@@ -421,6 +421,14 @@ used.
 
 ### Added
 
+- **`spider fmt`** indents the templates: four spaces for each level of
+  elements, components and `if` / `for` blocks, the children of `<html>`
+  at the left as in the generated layouts. Only the spaces at the start of
+  a line change; `<pre>`, `<textarea>`, `<script>`, `<style>` and comments
+  are kept as written. `--check` lists what is not formatted and exits
+  with 1; `--stdin` formats what comes in, for an editor to run on save
+  (HTML formatters read `if (...) {` and `}` as text and undo the
+  indentation of what is inside them).
 - **`spider ui add <name>...`** copies components into
   `src/shared/components/`, where they are the app's to edit, with the
   components, the script and the stylesheet they need: button, icon-button,
