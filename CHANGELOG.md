@@ -56,6 +56,9 @@ used.
 
 ### Fixed
 
+- **A component that names `slot` in its `-- props:` gets the content
+  between its tags.** In a release build (templates compiled by Elroy) the
+  slot came out empty, without a warning, while a Debug build showed it.
 - **`spider migrate` in a new project says it has no migrations yet**
   instead of failing with `MigrationsDirNotFound`: an app on SQLite gets
   `src/core/db/migrations/` with its first migration.

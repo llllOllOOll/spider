@@ -405,6 +405,9 @@ const Gen = struct {
                 if (std.mem.eql(u8, prop.name, dp.name)) break true;
             } else false;
             if (given) continue;
+            // The content between the tags is the slot, even when the
+            // component also names `slot` among its props (bound below).
+            if (c.slot_content != null and std.mem.eql(u8, dp.name, "slot")) continue;
             const default: []const u8 = if (dp.default) |def|
                 (if (dp.kind == .bool)
                     (if (std.mem.eql(u8, def, "true")) "true" else "false")
