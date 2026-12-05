@@ -4,12 +4,12 @@ extends "app"
     <div class="flex flex-col items-center gap-3 text-center">
         <img src="/images/logo.png" alt="" class="size-16 rounded-xl bg-neutral object-contain p-2">
         <h1 class="text-2xl font-bold">{{app_name}}</h1>
-        <p class="text-base-content/70">
+        <p class="text-base-content/70 wrap-anywhere">
             Edit <code>src/features/home/views/index.html</code>, or run <code>spider g feature product</code>.
         </p>
     </div>
 
-    <div class="grid w-full gap-4 sm:grid-cols-2">
+    <div class="grid w-full grid-cols-1 gap-4 sm:grid-cols-2 fhd:grid-cols-4">
         <HomeLink href="https://spiderme.org/docs" icon="hero-book-open" title="Documentation"
                   text="Routing, templates, databases and the rest, with examples." />
         <HomeLink href="https://spiderme.org/docs/quickstart" icon="hero-command-line" title="Quick start"

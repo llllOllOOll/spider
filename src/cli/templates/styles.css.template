@@ -1,6 +1,14 @@
 @import "tailwindcss";
 @import "./ui.css";
 
+/* Desktop screens. Notebooks (1366, 1536) are covered by lg, xl and 2xl;
+ * fhd is a Full HD window (1920, less the scrollbar and borders);
+ * big is QHD and larger (2560, 4K). */
+@theme {
+  --breakpoint-fhd: 112rem;
+  --breakpoint-big: 150rem;
+}
+
 /* Icon sets: manage with `spider icons add|remove <set>`. */
 @plugin "../bin/icons/heroicons.mjs";
 

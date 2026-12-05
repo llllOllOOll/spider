@@ -3,7 +3,9 @@
 <Head title="{ title ?? "{{app_name}}" }" />
 <body class="min-h-screen bg-base-100 text-base-content">
     <NavBar />
-    <main class="mx-auto max-w-4xl p-4 lg:p-8">
+    <!-- Lists, tables and dashboards take the screen; paragraphs keep ~75
+         characters (max-w-prose). Text pages and forms: extends "reading". -->
+    <main class="mx-auto w-full max-w-[160rem] px-4 py-6 lg:px-8 fhd:px-12">
         { slot }
     </main>
     <Toast />

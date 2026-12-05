@@ -441,6 +441,17 @@ used.
 
 ### Added
 
+- **The app `spider new` writes uses the width of the screen**, from a
+  phone to 4K. The `app` layout was 896 px wide at any size; it now takes
+  the screen up to 2560 px, with margins that grow with it, and a new
+  `reading` layout keeps text pages and forms narrow. `src/styles.css`
+  adds two breakpoints for desktop screens, `fhd` (a Full HD window,
+  112rem) and `big` (QHD and up, 150rem), and the lists `spider g feature`
+  writes are grids that gain columns with them; a long name wraps inside
+  its card instead of pushing the page sideways on a phone. `spider ui add
+  confirm-dialog` puts the dialog in both layouts. Apps made before keep
+  their layouts. `scripts/layout_widths.mjs` checks pages at nine widths,
+  320 px to 4K.
 - **`spider add tailwind`**: Tailwind in an app made without it (`spider
   new --minimal`), as every other app has it: `src/styles.css`, the
   build step that turns it into `public/css/app.css` with the standalone

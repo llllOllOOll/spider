@@ -1,6 +1,6 @@
 -- props: id!, name!
-<article id="{{singular}}-{ id }" class="ui-card flex-row items-center justify-between p-4">
-    <p>{ name }</p>
+<article id="{{singular}}-{ id }" class="ui-card flex-row items-center justify-between gap-2 p-4">
+    <p class="min-w-0 wrap-anywhere">{ name }</p>
     <div class="flex justify-end gap-2">
         <IconButton label="Edit" icon="hero-pencil-square"
                     hx-get="/{{plural}}/{ id }/edit" hx-target="body" hx-swap="beforeend" />

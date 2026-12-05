@@ -8,6 +8,7 @@ const spider_config_tmpl = @embedFile("templates/spider.config.zig.template");
 const main_zig_tmpl = @embedFile("templates/main.zig.template");
 const layout_html_tmpl = @embedFile("templates/app/layout.html.template");
 const app_layout_html_tmpl = @embedFile("templates/app/app.html.template");
+const reading_layout_html_tmpl = @embedFile("templates/app/reading.html.template");
 const head_tmpl = @embedFile("templates/app/Head.html.template");
 const nav_bar_tmpl = @embedFile("templates/app/NavBar.html.template");
 const toast_tmpl = @embedFile("templates/app/Toast.html.template");
@@ -743,6 +744,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8, ui_ki
         .{ "src/features/home/mod.zig", home_mod_tmpl },
         .{ "src/shared/layouts/layout.html", layout_html_tmpl },
         .{ "src/shared/layouts/app.html", app_layout_html_tmpl },
+        .{ "src/shared/layouts/reading.html", reading_layout_html_tmpl },
         .{ "src/shared/components/Head.html", head_tmpl },
         .{ "src/shared/components/NavBar.html", nav_bar_tmpl },
         .{ "src/shared/components/Toast.html", toast_tmpl },

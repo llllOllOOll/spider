@@ -241,7 +241,7 @@ myapp/
     ├── main.zig            — server.use(spider.logger).mount(features).onError(...).listen(...)
     ├── styles.css          — Tailwind entry; theme.css: the colors; ui.css: the UI kit
     ├── core/               — db/migrations/*.sql
-    ├── shared/             — layouts/ (app.html, layout.html), components/ (Head, NavBar, Toast, ...)
+    ├── shared/             — layouts/ (app.html, reading.html, layout.html), components/ (Head, NavBar, Toast, ...)
     └── features/
         ├── mod.zig         — lists the features
         └── home/           — mod.zig, controller.zig, routes.zig, routes_test.zig, views/

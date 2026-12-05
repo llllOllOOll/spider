@@ -32,6 +32,7 @@ All from the repo root.
 | xlsx module tests | `zig build test-xlsx` | — (`cd modules/xlsx && zig build test-libreoffice` needs LibreOffice) |
 | QR code module tests | `zig build test-qrcode` | — |
 | Template engine benchmark | `zig build bench-render -Doptimize=ReleaseFast` | — (the interpreter; Elroy is checked by `elroy_parity_test.zig`) |
+| Pages of a generated app at 9 widths, 320 px to 4K | `node scripts/layout_widths.mjs <url>...` (`SHOTS=<dir>`: screenshots) | the app running; Chromium, Node 22+ |
 | Format | `zig fmt <the files you touched>` | CI fails on an unformatted file (`zig fmt --check`) |
 
 Disposable Postgres for `test-pg`: `docker compose -f docker-compose.test.yml up -d`

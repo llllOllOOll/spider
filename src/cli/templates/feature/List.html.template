@@ -5,7 +5,7 @@
                 hx-get="/{{plural}}/new" hx-target="body" hx-swap="beforeend" />
     </PageHeader>
 
-    <div id="{{plural}}-list" class="flex flex-col gap-3">
+    <div id="{{plural}}-list" class="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3 fhd:grid-cols-4 big:grid-cols-6">
         <EmptyState icon="hero-inbox" title="No {{labels}} yet" text="Create the first one." />
         for ({{plural}}) |{{singular}}| {
             <{{Type}}Card id="{ {{singular}}.id }" name="{ {{singular}}.name }" />

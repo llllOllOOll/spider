@@ -304,13 +304,17 @@ fn loadScript(app: App, script: registry.Script) !void {
 
 /// The layout of an app's own pages, as `spider new` writes it.
 pub const app_layout = "src/shared/layouts/app.html";
+/// The narrow layout of the app's text pages and forms, as `spider new`
+/// writes it next to `app_layout`.
+pub const reading_layout = "src/shared/layouts/reading.html";
 
-/// Puts `tag` at the end of the <body> of `app_layout`, or of every layout in an
-/// app without it.
+/// Puts `tag` at the end of the <body> of the layouts of the app's pages
+/// (`app_layout`, `reading_layout`), or of every layout in an app without them.
 fn putInLayout(app: App, tag: []const u8) !void {
     const has_app_layout = app.read(app_layout) != null;
     for (try app.templates()) |template| {
-        if (has_app_layout and !std.mem.eql(u8, template.path, app_layout)) continue;
+        const of_pages = std.mem.eql(u8, template.path, app_layout) or std.mem.eql(u8, template.path, reading_layout);
+        if (has_app_layout and !of_pages) continue;
         const end = std.mem.indexOf(u8, template.text, "</body>") orelse continue;
         if (std.mem.indexOf(u8, template.text, tag) != null) continue;
         const at = lineStart(template.text, end);
@@ -492,6 +496,24 @@ test "confirm-dialog: in the layout of the app's pages, or in every layout, and 
         try t.expectEqualStrings(bare, app.read(path).?);
         try t.expectEqualStrings(bare, app.read(other).?);
     }
+}
+
+test "confirm-dialog: in both layouts of the app's pages, app and reading" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const bare = "<body>\n    { slot }\n</body>\n";
+    const with_dialog = "<body>\n    { slot }\n    <ConfirmDialog />\n</body>\n";
+    var tmp = t.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var app = try App.open(t.io, arena.allocator(), tmp.dir);
+    try app.write(app_layout, bare);
+    try app.write(reading_layout, bare);
+    try app.write("src/shared/layouts/layout.html", bare);
+
+    try t.expectEqual(0, try add(&app, &.{"confirm-dialog"}));
+    try t.expectEqualStrings(with_dialog, app.read(app_layout).?);
+    try t.expectEqualStrings(with_dialog, app.read(reading_layout).?);
+    try t.expectEqualStrings(bare, app.read("src/shared/layouts/layout.html").?);
 }
 
 test "addMissing: the app's own component of that name stays, wherever it is" {

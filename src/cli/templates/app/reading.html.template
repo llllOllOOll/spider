@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="en">
+<Head title="{ title ?? "{{app_name}}" }" />
+<body class="min-h-screen bg-base-100 text-base-content">
+    <NavBar />
+    <!-- Text pages and forms: lines stay readable (max-w-3xl, ~75 characters).
+         Lists, tables and dashboards: extends "app". -->
+    <main class="mx-auto w-full max-w-3xl px-4 py-6 lg:px-8">
+        { slot }
+    </main>
+    <Toast />
+</body>
+</html>

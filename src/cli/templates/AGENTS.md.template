@@ -62,6 +62,10 @@ bring it to them.
 - A handler fits in 20 lines, a function in 70, a template in 60. Return early.
 - Templates are indented four spaces a level, `if`/`for` blocks too: `spider fmt`
   writes it (an HTML formatter undoes the indentation inside `if (...) {`).
+- Every width works, phone (320 px) to 4K, with no sideways scroll of the
+  page. Lists, tables and dashboards: `extends "app"` (the screen's width);
+  text pages and forms: `extends "reading"` (narrow); paragraphs `max-w-prose`;
+  grids gain columns at `md:`, `lg:`, `fhd:` and `big:`.
 - A comment says why; names say what. Nothing unused, commented out or "for
   later" (but keep the commented `defaults()` of a generated `routes.zig`:
   `spider g auth` uses it). Extract on the third repetition, not before.

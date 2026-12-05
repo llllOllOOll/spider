@@ -160,6 +160,13 @@ pub fn find(arena: Allocator, id: i64) !?Product {
   fixed color: light and dark follow by themselves. Each is written once, in
   `src/theme.css`, with its light and its dark value; `spider check` reads the
   contrast.
+- Every width works, from a phone (320 px) to a large screen (2560 px and
+  4K), with no sideways scroll of the page: a wide table scrolls inside its
+  own block (`overflow-x-auto`). Lists, tables and dashboards extend `app`,
+  which takes the width of the screen; text pages and forms extend
+  `reading`, which keeps lines readable. A paragraph in `app` gets
+  `max-w-prose`. Grids gain columns as the screen grows: one on a phone,
+  then `md:`, `lg:`, `fhd:` (a Full HD window) and `big:` (QHD and up).
 - Use what the browser has: `<dialog>` for a modal, `<label>` around its
   input, `<details>` for what opens.
 - Nothing fake: no link to a page that does not exist, no made-up name or
