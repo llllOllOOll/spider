@@ -37,6 +37,7 @@ pub fn build(b: *std.Build) void {
     const core_mod = b.createModule(.{
         .root_source_file = b.path("src/core/mod.zig"),
         .target = target,
+        .optimize = optimize,
         .imports = &.{
             .{ .name = "spider", .module = spider_mod },
         },
@@ -46,6 +47,7 @@ pub fn build(b: *std.Build) void {
     const features_mod = b.createModule(.{
         .root_source_file = b.path("src/features/mod.zig"),
         .target = target,
+        .optimize = optimize,
         .imports = &.{
             .{ .name = "spider", .module = spider_mod },
             .{ .name = "core", .module = core_mod },

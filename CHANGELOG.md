@@ -56,6 +56,14 @@ used.
 
 ### Fixed
 
+- **`zig build test -Doptimize=ReleaseSmall` (or another release mode)
+  passes in a generated app.** The `core` and `features` modules in the
+  `build.zig` that `spider new` writes had no `.optimize`, so their test
+  binaries stayed in Debug while Spider followed the release mode; Spider
+  then saw none of their tests, and "every file with tests is part of this
+  test binary" failed, naming files that are part of it. New projects give
+  both modules `.optimize = optimize`; in an existing one, add that line to
+  them. The discovery test now says this when it sees no tests at all.
 - **Two migrations with the same number are refused when the app builds.**
   They ran in the order of the rest of their names (`_create_bookings`
   before `_create_rooms`), which nobody chose and which can break a new

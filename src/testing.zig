@@ -87,6 +87,17 @@ pub fn expectConventions() !void {
 /// Fails with `error.TestFilesNotDiscovered`, naming each file, when one of
 /// them has no test in this binary.
 pub fn expectAllTestsDiscovered(comptime manifest: type) !void {
+    // Spider sees the binary's tests only when it is built in the same mode
+    // as the module under test; otherwise it sees none at all.
+    if (builtin.test_functions.len == 0) {
+        std.debug.print(
+            "\nthe tests of this binary are not visible to Spider: the module under test is\n" ++
+                "built in another mode than Spider. Give it the build's mode in build.zig:\n" ++
+                "  b.createModule(.{{ ..., .target = target, .optimize = optimize }})\n",
+            .{},
+        );
+        return error.TestFilesNotDiscovered;
+    }
     var missing: usize = 0;
     for (manifest.prefixes, manifest.paths) |prefix, path| {
         if (binaryHasTestWithPrefix(prefix)) continue;

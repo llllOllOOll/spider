@@ -127,6 +127,25 @@ pub fn isDevBuild(v: []const u8) bool {
     return std.mem.indexOf(u8, v, "-dev") != null;
 }
 
+test "build.zig: every module of the app follows the build's mode" {
+    // A module without `.optimize` stays in Debug in a release build: its
+    // test binary then sees no tests from Spider's side, and the discovery
+    // test fails in -Doptimize=ReleaseSmall.
+    const templates = .{ build_zig_tmpl, build_zig_pg_tmpl, build_zig_sqlite_tmpl, build_zig_api_tmpl, build_zig_api_pg_tmpl, @embedFile("templates/minimal/build.zig.template") };
+    inline for (templates) |tmpl| {
+        var rest: []const u8 = tmpl;
+        while (std.mem.indexOf(u8, rest, "b.createModule(.{")) |at| {
+            const block = rest[at..];
+            const end = std.mem.indexOf(u8, block, "});").?;
+            const body = block[0..end];
+            // Modules of build-time helpers (spider.config.zig) have no target.
+            if (std.mem.indexOf(u8, body, ".target = target") != null)
+                try std.testing.expect(std.mem.indexOf(u8, body, ".optimize = optimize") != null);
+            rest = block[end..];
+        }
+    }
+}
+
 test "isDevBuild: -dev versions only" {
     try std.testing.expect(isDevBuild("0.14.0-dev"));
     try std.testing.expect(!isDevBuild("0.12.1"));
