@@ -40,6 +40,24 @@ const PendingMigration = struct {
     up_sql: []const u8,
 };
 
+/// The folder of the app's migration files, or null when the app has none
+/// yet: a new project gets it with its first migration.
+fn openMigrations(io: std.Io, root_dir: std.Io.Dir) !?std.Io.Dir {
+    return root_dir.openDir(io, "src/core/db/migrations", .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => err,
+    };
+}
+
+test "openMigrations: an app without the folder has no migrations, not an error" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try std.testing.expect(try openMigrations(std.testing.io, tmp.dir) == null);
+    try tmp.dir.createDirPath(std.testing.io, "src/core/db/migrations");
+    var dir = (try openMigrations(std.testing.io, tmp.dir)).?;
+    dir.close(std.testing.io);
+}
+
 pub fn run(io: std.Io, allocator: std.mem.Allocator) !void {
     const root_dir = try fs_utils.findProjectRoot(io);
 
@@ -57,9 +75,9 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator) !void {
     defer if (env_opt) |e| allocator.free(e);
     const env_content: []const u8 = env_opt orelse "";
 
-    var migrations_dir = root_dir.openDir(io, "src/core/db/migrations", .{ .iterate = true }) catch {
-        std.debug.print("error: src/core/db/migrations not found\n", .{});
-        return error.MigrationsDirNotFound;
+    var migrations_dir = try openMigrations(io, root_dir) orelse {
+        std.debug.print("No migrations yet: src/core/db/migrations/ is written with the first one (spider g feature <name>).\n", .{});
+        return;
     };
     defer migrations_dir.close(io);
 

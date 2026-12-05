@@ -56,6 +56,9 @@ used.
 
 ### Fixed
 
+- **`spider migrate` in a new project says it has no migrations yet**
+  instead of failing with `MigrationsDirNotFound`: an app on SQLite gets
+  `src/core/db/migrations/` with its first migration.
 - **A process a handler starts gets the process's environment on the
   `threaded` backend.** `std.process.run(c.arena, c.io(), ...)` started it
   with no variables at all (no `PATH`, no `XDG_RUNTIME_DIR`), as zio
