@@ -56,6 +56,12 @@ used.
 
 ### Fixed
 
+- **Two migrations with the same number are refused when the app builds.**
+  They ran in the order of the rest of their names (`_create_bookings`
+  before `_create_rooms`), which nobody chose and which can break a new
+  database. The message names both: give the one that has not run
+  anywhere yet a higher number (a renamed migration that already ran
+  would run again).
 - **A migration with CRLF line ends runs.** The `src/core/db/migrations.zig`
   that `spider new` writes looked for `-- migrate:up` followed by `\n`: a
   file checked out with CRLF (Git on Windows does it by default) ran

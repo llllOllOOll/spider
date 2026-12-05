@@ -68,6 +68,14 @@ pub fn nameProblem(name: []const u8) ?[]const u8 {
     return null;
 }
 
+// internal: the digits a migration name starts with (its number); two
+// migrations of one list never share it (listProblem, and module.zig).
+pub fn number(name: []const u8) []const u8 {
+    var n: usize = 0;
+    while (n < name.len and std.ascii.isDigit(name[n])) n += 1;
+    return name[0..n];
+}
+
 // internal: why a list of migrations is refused (a name, the order, the
 // SQL), or null when every one is valid. `name` is printed at the start.
 // The comptime branch budget follows the list: each migration adds
@@ -82,6 +90,10 @@ pub fn listProblem(comptime owner: []const u8, comptime list: []const Migration)
         if (std.mem.trim(u8, upSection(m.sql), " \t\r\n").len == 0) return std.fmt.comptimePrint("{s}: migration \"{s}\" has no SQL", .{ owner, m.name });
         if (i > 0 and !std.mem.lessThan(u8, list[i - 1].name, m.name))
             return std.fmt.comptimePrint("{s}: migration \"{s}\" must come after \"{s}\" (names in increasing order, each once)", .{ owner, list[i - 1].name, m.name });
+        // Two numbers alike run in the order of the rest of their names,
+        // which nobody chose (two branches, or two generators in one second).
+        if (i > 0 and std.mem.eql(u8, number(list[i - 1].name), number(m.name)))
+            return std.fmt.comptimePrint("{s}: migrations \"{s}\" and \"{s}\" have the same number: give the one that has not run anywhere yet a higher number", .{ owner, list[i - 1].name, m.name });
     }
     return null;
 }
@@ -204,6 +216,10 @@ test "listProblem: valid names, in increasing order, each with SQL" {
         .{ .name = "0001_a", .sql = "-- migrate:up\n\n-- migrate:down\nDROP TABLE t;" },
     }).?);
     try std.testing.expect(comptime listProblem("app", &.{.{ .name = "1_a", .sql = "SELECT 1" }}) != null);
+    try std.testing.expectEqualStrings("app: migrations \"1791667710_create_bookings\" and \"1791667710_create_rooms\" have the same number: give the one that has not run anywhere yet a higher number", comptime listProblem("app", &.{
+        .{ .name = "1791667710_create_bookings", .sql = "SELECT 1" },
+        .{ .name = "1791667710_create_rooms", .sql = "SELECT 1" },
+    }).?);
 }
 
 test "checksum: stable, and changes with the text" {

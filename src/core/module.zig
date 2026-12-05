@@ -166,6 +166,8 @@ pub fn manifestProblem(comptime m: Manifest, comptime current: std.SemanticVersi
         if (migration.nameProblem(mig.name)) |p| return fmt("migration \"{s}\" {s}", .{ mig.name, p });
         if (i > 0 and !std.mem.lessThan(u8, m.migrations[i - 1].name, mig.name))
             return fmt("migration \"{s}\" comes after \"{s}\": list migrations in the order they run, without repeats", .{ mig.name, m.migrations[i - 1].name });
+        if (i > 0 and std.mem.eql(u8, migration.number(m.migrations[i - 1].name), migration.number(mig.name)))
+            return fmt("migrations \"{s}\" and \"{s}\" have the same number", .{ m.migrations[i - 1].name, mig.name });
         if (mig.sql.len == 0) return fmt("migration \"{s}\" has no SQL", .{mig.name});
     }
     const all_env = m.env.required ++ m.env.optional;
@@ -573,6 +575,8 @@ test "manifestProblem: migrations in order, with SQL" {
     try testing.expect(std.mem.indexOf(u8, comptime manifestProblem(m, ver("0.10.1")).?, "fewer than four digits") != null);
     m.migrations = &.{.{ .name = "0001_a", .sql = "" }};
     try testing.expect(std.mem.indexOf(u8, comptime manifestProblem(m, ver("0.10.1")).?, "no SQL") != null);
+    m.migrations = &.{ .{ .name = "0001_a", .sql = "x" }, .{ .name = "0001_b", .sql = "x" } };
+    try testing.expectEqualStrings("migrations \"0001_a\" and \"0001_b\" have the same number", comptime manifestProblem(m, ver("0.10.1")).?);
 }
 
 test "manifestProblem: env names" {
