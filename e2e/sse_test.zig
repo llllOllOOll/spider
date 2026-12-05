@@ -160,7 +160,7 @@ fn waitForCountAt(io: std.Io, arena: std.mem.Allocator, target: []const u8, want
         const res = try h.request(io, arena, port, target, .{});
         const n = try std.fmt.parseInt(usize, res.body, 10);
         if (n == want) return;
-        std.Io.sleep(io, .fromMilliseconds(20), .real) catch {};
+        std.Io.sleep(io, .fromMilliseconds(20), .awake) catch {};
     }
     const res = try h.request(io, arena, port, target, .{});
     std.debug.print("\n  {s}: expected {d}, got {s}\n", .{ target, want, res.body });

@@ -173,7 +173,7 @@ fn workerLoop(wctx: WorkerCtx) void {
                 // (10 ms doubling to 1 s) instead of spinning on it, while the
                 // connection deadlines free descriptors.
                 const backoff_ms: i64 = @min(1000, @as(i64, 10) << @intCast(@min(failures - 1, 7)));
-                std.Io.sleep(wctx.io, .fromMilliseconds(backoff_ms), .real) catch break;
+                std.Io.sleep(wctx.io, .fromMilliseconds(backoff_ms), .awake) catch break;
                 continue;
             },
         };

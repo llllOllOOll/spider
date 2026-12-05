@@ -56,6 +56,12 @@ used.
 
 ### Fixed
 
+- **Windows, zio backend: no more `SetWaitableTimer failed: INVALID_PARAMETER`
+  lines.** Spider's waits (the connection deadlines' sweep, the accept
+  backoff, the hubs' heartbeats, `spider.testing`) slept on the wall clock,
+  for which zio arms a Windows timer that refuses them. They now sleep on
+  the monotonic clock, which is also what a wait should use: it does not
+  jump when the system time changes.
 - **Templates read from disk (Debug builds, `spider dev`) render faster.**
   The interpreter copied every item of a `for` loop and, for a page with a
   layout, the whole data of the page; now the loop lends the item and the

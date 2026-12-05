@@ -739,7 +739,7 @@ pub const Hub = struct {
 
     fn heartbeatLoop(self: *Hub, interval_ms: u64) void {
         while (self.heartbeat_running.load(.acquire)) {
-            std.Io.sleep(self.io, std.Io.Duration.fromMilliseconds(@intCast(interval_ms)), .real) catch {};
+            std.Io.sleep(self.io, std.Io.Duration.fromMilliseconds(@intCast(interval_ms)), .awake) catch {};
             if (self.heartbeat_running.load(.acquire)) {
                 self.sendHeartbeats();
             }
@@ -805,7 +805,7 @@ pub const Hub = struct {
 
     fn sweepLoop(self: *Hub, interval_ms: u64) void {
         while (self.sweep_running.load(.acquire)) {
-            std.Io.sleep(self.io, std.Io.Duration.fromMilliseconds(@intCast(interval_ms)), .real) catch {};
+            std.Io.sleep(self.io, std.Io.Duration.fromMilliseconds(@intCast(interval_ms)), .awake) catch {};
             if (self.sweep_running.load(.acquire)) {
                 self.sweepDeadConnections(interval_ms);
             }

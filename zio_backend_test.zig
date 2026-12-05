@@ -22,7 +22,7 @@ fn instantHandler(c: *spider.Ctx) !spider.Response {
 }
 
 fn slowHandler(c: *spider.Ctx) !spider.Response {
-    std.Io.sleep(c._io, .fromMilliseconds(SLOW_MS), .real) catch {};
+    std.Io.sleep(c._io, .fromMilliseconds(SLOW_MS), .awake) catch {};
     return c.text("slow-done", .{});
 }
 
@@ -141,7 +141,7 @@ test "zio backend: concurrent HTTP requests are handled correctly and concurrent
     server_thread.detach();
 
     // Give the listener a moment to bind before hammering it.
-    std.Io.sleep(client_io, .fromMilliseconds(300), .real) catch {};
+    std.Io.sleep(client_io, .fromMilliseconds(300), .awake) catch {};
 
     // Sanity check: server is actually up and routing correctly before we
     // move on to the concurrency assertion.
@@ -199,7 +199,7 @@ test "zio backend: max-depth component nesting fits the coroutine stack, self-re
     const port = try reserveEphemeralPort(client_io);
     const server_thread = try std.Thread.spawn(.{}, runServer, .{port});
     server_thread.detach();
-    std.Io.sleep(client_io, .fromMilliseconds(300), .real) catch {};
+    std.Io.sleep(client_io, .fromMilliseconds(300), .awake) catch {};
 
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();

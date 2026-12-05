@@ -271,7 +271,7 @@ pub fn start(comptime run: anytype) !App {
             Once.app = .{ .port = port };
             return Once.app.?;
         } else |_| {
-            std.Io.sleep(io, .fromMilliseconds(20), .real) catch {};
+            std.Io.sleep(io, .fromMilliseconds(20), .awake) catch {};
         }
     }
     return error.ServerDidNotStart;

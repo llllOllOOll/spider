@@ -96,7 +96,7 @@ pub const Watchdog = struct {
     /// process (like the interval threads, it is never joined).
     pub fn run(self: *Watchdog, io: std.Io, tick_ms: u32) void {
         while (true) {
-            std.Io.sleep(io, .fromMilliseconds(tick_ms), .real) catch {};
+            std.Io.sleep(io, .fromMilliseconds(tick_ms), .awake) catch {};
             _ = self.sweep(monotonicNs());
         }
     }

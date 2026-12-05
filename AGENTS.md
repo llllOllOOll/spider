@@ -112,6 +112,10 @@ other).
 - In a binary built with `-fincremental` (what `spider dev` runs), a C library
   *variable* reads as null: `std.c.environ` crashed every HTTP client
   request. Call C functions (`getenv`) instead; they work.
+- A wait for a while (`std.Io.sleep`, a timeout) uses the `.awake` clock,
+  never `.real`: on Windows, zio arms a wall-clock timer for `.real` that
+  fails (`SetWaitableTimer failed: INVALID_PARAMETER`, one line per wait).
+  `.real` is for reading the date and time.
 - A signed int with a width/fill spec prints a sign (`{d:0>2}` of 5 is `+5`); cast to unsigned first.
 
 ## Layout

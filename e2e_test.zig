@@ -117,7 +117,7 @@ pub fn waitForPort(io: std.Io, port: u16) !void {
             s.close(io);
             return;
         } else |_| {
-            std.Io.sleep(io, .fromMilliseconds(20), .real) catch {};
+            std.Io.sleep(io, .fromMilliseconds(20), .awake) catch {};
         }
     }
     return error.ServerDidNotStart;
@@ -159,7 +159,7 @@ fn fakeAuth(c: *spider.Ctx, next: spider.NextFn) anyerror!spider.Response {
 /// middleware doing network I/O (JWKS refetch, a DB call on the request Io).
 fn yieldingMiddleware(c: *spider.Ctx, next: spider.NextFn) anyerror!spider.Response {
     if (std.mem.startsWith(u8, c.getPath(), "/chain/")) {
-        std.Io.sleep(c._io, .fromMilliseconds(5), .real) catch {};
+        std.Io.sleep(c._io, .fromMilliseconds(5), .awake) catch {};
     }
     return next(c);
 }
@@ -883,7 +883,7 @@ fn fast(c: *spider.Ctx) !spider.Response {
 }
 
 fn slowHandler(c: *spider.Ctx) !spider.Response {
-    std.Io.sleep(c._io, .fromMilliseconds(1000), .real) catch {};
+    std.Io.sleep(c._io, .fromMilliseconds(1000), .awake) catch {};
     return c.text("slow", .{});
 }
 
@@ -941,7 +941,7 @@ const Read = struct { bytes: []const u8, ms: i64, closed_by_server: bool };
 fn guardThread(io: std.Io, fd: std.posix.fd_t, fired: *std.atomic.Value(bool), done: *std.atomic.Value(bool)) void {
     var waited: u32 = 0;
     while (waited < guard_ms and !done.load(.acquire)) : (waited += 20) {
-        std.Io.sleep(io, .fromMilliseconds(20), .real) catch {};
+        std.Io.sleep(io, .fromMilliseconds(20), .awake) catch {};
     }
     if (!done.load(.acquire)) {
         fired.store(true, .release);
@@ -1317,7 +1317,7 @@ test "deadline: a slow but steady body is not cut" {
     try send(io, stream, "POST /len HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 8\r\n\r\n");
     // 8 bytes, one every 150 ms: 1.2 s in total, each gap below the 300 ms deadline.
     for (0..8) |_| {
-        std.Io.sleep(io, .fromMilliseconds(150), .real) catch {};
+        std.Io.sleep(io, .fromMilliseconds(150), .awake) catch {};
         try send(io, stream, "x");
     }
     const r = try readUntilClose(io, env.arena.allocator(), stream);
@@ -1362,7 +1362,7 @@ test "accept loop: running out of file descriptors does not stop the server" {
     // descriptors are counted below.
     const warm_up = try request(io, env.arena.allocator(), port, "/fast", .{});
     try std.testing.expectEqual(@as(u16, 200), warm_up.status);
-    std.Io.sleep(io, .fromMilliseconds(50), .real) catch {};
+    std.Io.sleep(io, .fromMilliseconds(50), .awake) catch {};
 
     // Leave this process exactly one free descriptor, spend it on a client
     // socket: the server's accept() for that connection then fails with
@@ -1382,7 +1382,7 @@ test "accept loop: running out of file descriptors does not stop the server" {
     n -= 1;
     _ = std.c.close(dummies[n]);
     const pending = connectTo(io, port);
-    std.Io.sleep(io, .fromMilliseconds(300), .real) catch {};
+    std.Io.sleep(io, .fromMilliseconds(300), .awake) catch {};
     for (dummies[0..n]) |fd| _ = std.c.close(fd);
     try std.posix.setrlimit(.NOFILE, saved);
 
@@ -1463,7 +1463,7 @@ test "sse: a client that stops reading is dropped; the others keep receiving" {
         _ = std.c.shutdown(reader.socket.handle, std.c.SHUT.RDWR);
         counter.join();
     }
-    std.Io.sleep(io, .fromMilliseconds(300), .real) catch {};
+    std.Io.sleep(io, .fromMilliseconds(300), .awake) catch {};
 
     var emitted: std.atomic.Value(usize) = .init(0);
     const emitting = try std.Thread.spawn(.{}, emitter, .{ io, port, &emitted });
@@ -1473,7 +1473,7 @@ test "sse: a client that stops reading is dropped; the others keep receiving" {
     var waited: u32 = 0;
     while (waited < 20_000) : (waited += 100) {
         if (emitted.load(.monotonic) == big_emits and received.load(.monotonic) >= big_emits * big_frame_len) break;
-        std.Io.sleep(io, .fromMilliseconds(100), .real) catch {};
+        std.Io.sleep(io, .fromMilliseconds(100), .awake) catch {};
     }
     if (emitted.load(.monotonic) != big_emits or received.load(.monotonic) < big_emits * big_frame_len) {
         emitting.detach(); // stuck on the server; can't be joined
@@ -1604,7 +1604,7 @@ test "mount: routes served, boot() ran before serving, jobs tick" {
     try std.testing.expect(e2e_booted.load(.acquire));
     const res = try request(io, env.arena.allocator(), port, "/widgets/9", .{});
     try std.testing.expectEqualStrings("widget:9", res.body);
-    std.Io.sleep(io, .fromMilliseconds(600), .real) catch {};
+    std.Io.sleep(io, .fromMilliseconds(600), .awake) catch {};
     try std.testing.expect(e2e_ticks.load(.monotonic) >= 2);
 }
 
