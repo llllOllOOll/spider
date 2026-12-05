@@ -487,6 +487,11 @@ used.
 
 ### Added
 
+- **Listen on a Unix domain socket**: `listen(.{ .unix_path = path })`
+  serves the app on a Unix socket instead of a TCP port, on both I/O
+  backends, with the same request handling. A socket file left by a process
+  that ended is replaced; the file is removed when `listen()` returns.
+
 - **Install the CLI on Windows from PowerShell**: `irm
   https://spiderme.org/install.ps1 | iex` puts `spider.exe` in
   `%LOCALAPPDATA%\Programs\spider` and on the user's PATH; `-Version

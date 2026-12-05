@@ -814,10 +814,48 @@ fn handleConnection(ctx: ConnCtx) error{Canceled}!void {
 /// `PORT` variable (environment or `.env`), then `spider.config.zig`.
 /// `.host` replaces `Config.host`. Under `spider.testing.start` both are
 /// ignored: the server listens on 127.0.0.1, on the port the test chose.
+///
+/// `.unix_path` listens on a Unix domain socket at that path instead of a
+/// TCP port (port and host are then not used): for a reverse proxy on the
+/// same machine, or a program that talks to the app without opening a
+/// port. A socket file left there by a process that ended is replaced; any
+/// other file at the path makes `listen()` fail with `error.AddressInUse`.
+/// The file is removed when `listen()` returns. Who may connect is decided
+/// by the permissions of the directory that holds it.
 pub const ListenOptions = struct {
     port: ?u16 = null,
     host: ?[]const u8 = null,
+    unix_path: ?[]const u8 = null,
 };
+
+/// The socket listen() accepts on: the Unix socket at `options.unix_path`,
+/// or the TCP address `host`:`port`.
+fn openListener(io: Io, options: ListenOptions, host: []const u8, port: u16) !Io.net.Server {
+    const path = options.unix_path orelse {
+        const address = try Io.net.IpAddress.parse(host, port);
+        return address.listen(io, .{ .reuse_address = true });
+    };
+    const address = try Io.net.UnixAddress.init(path);
+    // A socket a dead process left behind would make the bind fail; a file
+    // of any other kind is not ours to delete.
+    if (Io.Dir.cwd().statFile(io, path, .{})) |stat| {
+        if (stat.kind == .unix_domain_socket) try Io.Dir.cwd().deleteFile(io, path);
+    } else |_| {}
+    return address.listen(io, .{});
+}
+
+fn logListening(options: ListenOptions, host: []const u8, port: u16, backend: []const u8) void {
+    if (options.unix_path) |path| {
+        std.log.info("Server listening on unix:{s}{s}", .{ path, backend });
+    } else {
+        std.log.info("Server listening on http://{s}:{d}{s}", .{ host, port, backend });
+    }
+}
+
+fn removeSocketFile(io: Io, options: ListenOptions) void {
+    const path = options.unix_path orelse return;
+    Io.Dir.cwd().deleteFile(io, path) catch {};
+}
 
 fn findFieldName(comptime T: type, comptime ParamType: type) []const u8 {
     const T_info = @typeInfo(T).@"struct";
@@ -2234,11 +2272,10 @@ pub fn Server(comptime T: type) type {
             const io = threaded.io();
             assets_mod.configure(io, self.static_config.dir, self.static_config.prefix);
 
-            const address = try Io.net.IpAddress.parse(host, port);
-            var listener = try address.listen(io, .{ .reuse_address = true });
+            var listener = try openListener(io, options, host, port);
             defer listener.deinit(io);
-
-            std.log.info("Server listening on http://{s}:{d}", .{ host, port });
+            defer removeSocketFile(io, options);
+            logListening(options, host, port, "");
 
             var watchdog: Watchdog = .{};
             self.startWatchdog(&watchdog, io);
@@ -2315,11 +2352,10 @@ pub fn Server(comptime T: type) type {
             const io = rt.io();
             assets_mod.configure(io, self.static_config.dir, self.static_config.prefix);
 
-            const address = try Io.net.IpAddress.parse(host, port);
-            var listener = try address.listen(io, .{ .reuse_address = true });
+            var listener = try openListener(io, options, host, port);
             defer listener.deinit(io);
-
-            std.log.info("Server listening on http://{s}:{d} (io_backend=zio)", .{ host, port });
+            defer removeSocketFile(io, options);
+            logListening(options, host, port, " (io_backend=zio)");
 
             var arenas: ArenaRecycler = .init(std.Thread.getCpuCount() catch 2);
             defer arenas.deinit();
