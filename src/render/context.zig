@@ -39,6 +39,8 @@ pub const Context = struct {
     /// declares its props sees those and `current_user`, nothing else of
     /// its caller); null: every name. Not owned.
     pass_through: ?[]const []const u8 = null,
+    /// A name whose value is lent (setLent): deinit leaves it alone.
+    lent: ?[]const u8 = null,
 
     // internal: an empty context.
     pub fn init() Context {
@@ -49,10 +51,23 @@ pub const Context = struct {
     pub fn deinit(self: *Context, alc: std.mem.Allocator) void {
         var iter = self.values.iterator();
         while (iter.next()) |entry| {
-            freeValue(alc, entry.value_ptr.*);
+            // By address: the lent key may already be freed by this loop.
+            const is_lent = if (self.lent) |name| name.ptr == entry.key_ptr.ptr else false;
+            if (!is_lent) freeValue(alc, entry.value_ptr.*);
             alc.free(entry.key_ptr.*);
         }
         self.values.deinit(alc);
+    }
+
+    // internal: `key` names `value` without owning it: a loop's item, which
+    // the list keeps alive for the whole iteration. Copying every item made
+    // the loop cost a deep copy per row. One lent name per context.
+    pub fn setLent(self: *Context, alc: std.mem.Allocator, key: []const u8, value: Value) !void {
+        std.debug.assert(self.lent == null and self.values.get(key) == null);
+        const owned_key = try alc.dupe(u8, key);
+        errdefer alc.free(owned_key);
+        try self.values.put(alc, owned_key, value);
+        self.lent = owned_key;
     }
 
     // internal: copies `key`, takes ownership of `value`; replaces (and frees) a previous value.
@@ -98,30 +113,6 @@ pub const Context = struct {
     // which made a list inside a list cost its size squared.)
     pub fn child(self: *const Context) Context {
         return .{ .values = .{}, .parent = self };
-    }
-
-    // internal: a deep copy.
-    pub fn clone(self: *const Context, alc: std.mem.Allocator) !Context {
-        var c = Context.init();
-        errdefer c.deinit(alc);
-        // Everything in sight, the nearest value of a name winning: the
-        // outer contexts first, then this one over them.
-        var chain: [64]*const Context = undefined;
-        var depth: usize = 0;
-        var scope: ?*const Context = self;
-        while (scope) |context| : (scope = context.parent) {
-            if (depth == chain.len) return error.ContextTooDeep;
-            chain[depth] = context;
-            depth += 1;
-        }
-        while (depth > 0) {
-            depth -= 1;
-            var iter = chain[depth].values.iterator();
-            while (iter.next()) |entry| {
-                try c.set(alc, entry.key_ptr.*, try dupeValue(alc, entry.value_ptr.*));
-            }
-        }
-        return c;
     }
 };
 
@@ -393,10 +384,7 @@ fn contextOfRows(alc: std.mem.Allocator) !void {
         .{ .name = "three", .tags = &.{} },
     };
     var ctx = try structToContext(alc, .{ .rows = @as([]const TestRow, &rows), .names = @as([]const []const u8, &.{ "x", "y", "z" }) });
-    defer ctx.deinit(alc);
-    // And a deep copy of it, as a render with a layout makes.
-    var copy = try ctx.clone(alc);
-    copy.deinit(alc);
+    ctx.deinit(alc);
 }
 
 test "structToContext: a list that cannot be finished frees the items it had made" {

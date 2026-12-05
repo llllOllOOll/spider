@@ -56,6 +56,12 @@ used.
 
 ### Fixed
 
+- **Templates read from disk (Debug builds, `spider dev`) render faster.**
+  The interpreter copied every item of a `for` loop and, for a page with a
+  layout, the whole data of the page; now the loop lends the item and the
+  layout reads the page's data where it is. On the catalog page of
+  `zig build bench-render`: 2774 µs to 1694 µs per render in Debug, 224 µs
+  to 106 µs in ReleaseFast, allocations 4531 to 2138, the same output.
 - **`zig build test -Doptimize=ReleaseSmall` (or another release mode)
   passes in a generated app.** The `core` and `features` modules in the
   `build.zig` that `spider new` writes had no `.optimize`, so their test

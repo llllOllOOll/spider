@@ -331,7 +331,9 @@ pub const Template = struct {
                 try keepSlot(alc, &slot_bufs, cur_key, cur_buf);
                 cur_buf = .empty;
 
-                var layout_ctx = try ctx.clone(alc);
+                // The page's data, seen from the layout (not copied), plus
+                // the slots.
+                var layout_ctx = ctx.child();
                 defer layout_ctx.deinit(alc);
 
                 var iter = slot_bufs.iterator();

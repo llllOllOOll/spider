@@ -255,16 +255,7 @@ pub fn renderNode(node: Node, ctx: *Context, alc: std.mem.Allocator, result: *st
                         var loop_ctx = ctx.child();
                         defer loop_ctx.deinit(alc);
                         switch (elem) {
-                            .string => try loop_ctx.set(alc, fnn.capture, Value{ .string = try alc.dupe(u8, elem.string) }),
-                            .html => try loop_ctx.set(alc, fnn.capture, Value{ .html = try alc.dupe(u8, elem.html) }),
-                            .object => {
-                                var obj_copy = std.StringHashMapUnmanaged(Value){};
-                                var iter = elem.object.iterator();
-                                while (iter.next()) |entry| {
-                                    try obj_copy.put(alc, try alc.dupe(u8, entry.key_ptr.*), try dupeValue(alc, entry.value_ptr.*));
-                                }
-                                try loop_ctx.set(alc, fnn.capture, Value{ .object = obj_copy });
-                            },
+                            .string, .html, .object => try loop_ctx.setLent(alc, fnn.capture, elem),
                             else => {},
                         }
                         var loop_obj = std.StringHashMapUnmanaged(Value){};
