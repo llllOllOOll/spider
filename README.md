@@ -1449,6 +1449,7 @@ spider fmt [--check] [path ...]       # indent the templates (4 spaces a level);
 spider ui                             # the UI kit; spider ui use tailwind|daisyui [--force]
 spider icons                          # icon sets; spider icons add|remove heroicons|lucide|tabler
 spider add pwa | spider remove pwa
+spider add tailwind                   # Tailwind in an app made with --minimal
 spider install                        # tailwindcss, alpine, htmx, daisyUI, icon sets
 
 spider generate-vapid mailto:admin@example.com

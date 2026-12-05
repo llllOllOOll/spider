@@ -56,6 +56,12 @@ used.
 
 ### Fixed
 
+- **`spider install` fetches Alpine and htmx only when a template loads
+  them**: an app made with `--minimal` got both, unused.
+- **`spider ui` says what an app without a UI kit has.** In one with no
+  CSS it said the app "was generated before UI kits and uses daisyUI
+  classes"; now it points to `spider add tailwind`, and `spider ui use`
+  refuses there (its `src/ui.css` would be read by nothing).
 - **`spider dev` shows a template's error as one line**:
   `src/features/home/views/index.html:8: view "home/index": prop `year`
   of <BookCard> is int; "nineteen" is not`, without the line of Spider
@@ -421,6 +427,13 @@ used.
 
 ### Added
 
+- **`spider add tailwind`**: Tailwind in an app made without it (`spider
+  new --minimal`), as every other app has it: `src/styles.css`, the
+  build step that turns it into `public/css/app.css` with the standalone
+  binary (no Node), the `<link>` through `asset_url` in the layouts (or in
+  each whole page), `bin/` and `public/css/` in `.gitignore`, and
+  `bin/tailwindcss` itself. It changes nothing in an app with Tailwind,
+  and prints the lines to add when `build.zig` was changed by hand.
 - **`spider fmt`** indents the templates: four spaces for each level of
   elements, components and `if` / `for` blocks, the children of `<html>`
   at the left as in the generated layouts. Only the spaces at the start of

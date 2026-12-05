@@ -173,6 +173,21 @@ fn runComponents(io: std.Io, allocator: std.mem.Allocator, root: std.Io.Dir, com
     return 0;
 }
 
+/// Whether src/styles.css loads daisyUI itself: an app made before UI kits.
+fn usesDaisyuiDirectly(io: std.Io, allocator: std.mem.Allocator, root: std.Io.Dir) bool {
+    const styles = root.readFileAlloc(io, "src/styles.css", allocator, .limited(1024 * 1024)) catch return false;
+    defer allocator.free(styles);
+    return std.mem.indexOf(u8, styles, "daisyui") != null;
+}
+
+/// Whether the app's build runs Tailwind: `spider new` does, `--minimal`
+/// does not until `spider add tailwind`.
+fn hasTailwind(io: std.Io, allocator: std.mem.Allocator, root: std.Io.Dir) bool {
+    const build_zig = root.readFileAlloc(io, "build.zig", allocator, .limited(1024 * 1024)) catch return true;
+    defer allocator.free(build_zig);
+    return std.mem.indexOf(u8, build_zig, "tailwindcss") != null;
+}
+
 pub fn run(io: std.Io, allocator: std.mem.Allocator, args: []const []const u8) !u8 {
     const root = fs_utils.findProjectRoot(io) catch {
         std.debug.print("error: not inside a Spider app (no build.zig.zon here or above)\n", .{});
@@ -188,8 +203,12 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, args: []const []const u8) !
     const current_kit: ?[]const u8 = if (current) |c| detect(c) else null;
 
     if (args.len == 0) {
-        if (current == null) {
+        if (current == null and !hasTailwind(io, allocator, root)) {
+            say("This app has no CSS yet (no Tailwind in build.zig): `spider add tailwind` adds it,\nthen `spider ui use <kit>` the ui-* classes.\n", .{});
+        } else if (current == null and usesDaisyuiDirectly(io, allocator, root)) {
             say("No src/ui.css: this app was generated before UI kits and uses daisyUI classes\ndirectly in its templates. `spider ui use daisyui` adds the kit layer.\n", .{});
+        } else if (current == null) {
+            say("No UI kit: the templates use Tailwind's classes. `spider ui use <kit>` adds the\nui-* classes (ui-btn, ui-card, ...) and the components that use them.\n", .{});
         } else if (current_kit) |k| {
             say("UI kit: {s}   (src/ui.css)\n", .{k});
         } else say("src/ui.css has no \"/* spider-ui: <kit>\" first line: custom kit.\n", .{});
@@ -221,6 +240,11 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, args: []const []const u8) !
         return 2;
     };
 
+    // src/ui.css means something only to a build that runs Tailwind.
+    if (!hasTailwind(io, allocator, root)) {
+        say("error: this app has no Tailwind (build.zig does not run it): `spider add tailwind` first\n", .{});
+        return 2;
+    }
     const own_theme = if (root.access(io, "src/theme.css", .{})) |_| true else |_| false;
     const css = try kit.cssFor(allocator, own_theme);
     defer allocator.free(css);

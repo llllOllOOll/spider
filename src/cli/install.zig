@@ -136,6 +136,49 @@ fn usesTablerWebfont(layouts: []const []const u8) bool {
     return false;
 }
 
+/// Which of Alpine and htmx the templates under src/ (and views/) load.
+/// Both when there is no template at all, as before this was asked.
+fn loadedScripts(io: std.Io, allocator: std.mem.Allocator, project_dir: std.Io.Dir) struct { alpine: bool, htmx: bool } {
+    var found = false;
+    var alpine = false;
+    var htmx_loaded = false;
+    for ([_][]const u8{ "src", "views" }) |folder| {
+        var dir = project_dir.openDir(io, folder, .{ .iterate = true }) catch continue;
+        defer dir.close(io);
+        var walker = dir.walk(allocator) catch continue;
+        defer walker.deinit();
+        while (walker.next(io) catch null) |entry| {
+            if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".html")) continue;
+            const text = dir.readFileAlloc(io, entry.path, allocator, .limited(1024 * 1024)) catch continue;
+            defer allocator.free(text);
+            found = true;
+            if (std.mem.indexOf(u8, text, "alpine") != null) alpine = true;
+            if (std.mem.indexOf(u8, text, "htmx") != null) htmx_loaded = true;
+        }
+    }
+    if (!found) return .{ .alpine = true, .htmx = true };
+    return .{ .alpine = alpine, .htmx = htmx_loaded };
+}
+
+/// Only bin/tailwindcss (`spider add tailwind`), from the cache when it is
+/// there.
+pub fn downloadTailwind(io: std.Io, allocator: std.mem.Allocator, project_dir: std.Io.Dir) !void {
+    const cache_name = "tailwindcss-" ++ TAILWIND_VERSION;
+    const cache_path = getCacheDir(allocator) catch null;
+    defer if (cache_path) |cp| allocator.free(cp);
+    const cache_dir: ?std.Io.Dir = if (cache_path) |cp| blk: {
+        std.Io.Dir.cwd().createDirPath(io, cp) catch {};
+        break :blk std.Io.Dir.openDirAbsolute(io, cp, .{}) catch null;
+    } else null;
+    defer if (cache_dir) |cd| cd.close(io);
+    _ = if (cache_dir) |cd|
+        try downloadWithCache(io, allocator, getTailwindUrl(), project_dir, "bin/tailwindcss", cd, cache_name)
+    else
+        try downloadToProject(io, allocator, getTailwindUrl(), project_dir, "bin/tailwindcss", cache_name);
+    // In the project, which need not be the current folder.
+    if (builtin.os.tag != .windows) try project_dir.setFilePermissions(io, "bin/tailwindcss", .executable_file, .{});
+}
+
 pub fn run(io: std.Io, allocator: std.mem.Allocator, project_dir: std.Io.Dir) !void {
     // verify we're in a Spider project before downloading anything
     project_dir.access(io, "spider.config.zig", .{}) catch {
@@ -149,17 +192,22 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, project_dir: std.Io.Dir) !v
     var assets: std.ArrayListUnmanaged(Asset) = .empty;
     defer assets.deinit(allocator);
     // URLs use pinned versions for reproducible builds and caching.
-    try assets.appendSlice(allocator, &.{
-        .{ .url = getTailwindUrl(), .dest = "bin/tailwindcss", .cache_name = "tailwindcss-" ++ TAILWIND_VERSION },
-        .{ .url = alpine_url, .dest = "public/js/alpine.min.js", .cache_name = "alpine-" ++ ALPINE_VERSION ++ ".min.js" },
-    });
+    try assets.append(allocator, .{ .url = getTailwindUrl(), .dest = "bin/tailwindcss", .cache_name = "tailwindcss-" ++ TAILWIND_VERSION });
+    // Alpine and htmx when the templates load them (an app made with
+    // --minimal loads neither).
+    const scripts = loadedScripts(io, allocator, project_dir);
+    if (scripts.alpine) {
+        try assets.append(allocator, .{ .url = alpine_url, .dest = "public/js/alpine.min.js", .cache_name = "alpine-" ++ ALPINE_VERSION ++ ".min.js" });
+    }
 
     // htmx: the one the layouts load (htmx.zig). htmx 4 goes to a file of
     // its own name, and its SSE extension is fetched when a layout loads it.
     const read_layouts: ?[][]const u8 = htmx.readLayouts(io, allocator, project_dir) catch null;
     defer if (read_layouts) |list| htmx.freeLayouts(allocator, list);
     const layouts: []const []const u8 = read_layouts orelse &.{};
-    if (htmx.ofLayouts(layouts) == .four) {
+    if (!scripts.htmx) {
+        // None: nothing to fetch.
+    } else if (htmx.ofLayouts(layouts) == .four) {
         try assets.append(allocator, .{ .url = htmx4_url, .dest = "public/js/" ++ htmx.file_four, .cache_name = "htmx-" ++ HTMX4_VERSION ++ ".min.js" });
         if (htmx.wantsSse(layouts)) {
             try assets.append(allocator, .{ .url = htmx4_sse_url, .dest = "public/js/" ++ htmx.file_four_sse, .cache_name = "htmx-sse-" ++ HTMX4_VERSION ++ ".min.js" });

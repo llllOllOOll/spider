@@ -172,6 +172,7 @@ pub const overview =
     \\  ui                    The UI kit (daisyui, tailwind) and the components (list, add)
     \\  icons                 Show, add or remove icon sets (heroicons, lucide, tabler)
     \\  add pwa               Make the app an installable PWA (manifest, service worker)
+    \\  add tailwind          Tailwind in an app made without it (--minimal)
     \\  remove pwa            Remove the PWA (and unregister it from browsers)
     \\  check                 Check the app follows Spider's conventions; --modules: its modules are ready
     \\  clean                 Free the disk the build cache took (--all: the whole .zig-cache)
@@ -315,8 +316,14 @@ pub fn commandHelp(cmd: Command) []const u8 {
         \\
         ,
         .add =>
-        \\Usage: spider add pwa
+        \\Usage: spider add pwa | tailwind
         \\
+        \\tailwind: Tailwind in an app made without it (`spider new --minimal`):
+        \\src/styles.css, the build step that turns it into public/css/app.css
+        \\(bin/tailwindcss, no Node), the <link> in the layouts (or in each whole
+        \\page), bin/ and public/css/ in .gitignore. Nothing when it has Tailwind.
+        \\
+        \\pwa:
         \\Make the app an installable Progressive Web App. Writes public/
         \\manifest.webmanifest (name, start_url, scope, display, icons incl.
         \\maskable), public/sw.js (offline page for page loads, push

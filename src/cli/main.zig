@@ -19,6 +19,7 @@ const check_mod = @import("check.zig");
 const dev = @import("dev.zig");
 const clean_cmd = @import("clean.zig");
 const fmt_cmd = @import("fmt_cmd.zig");
+const tailwind_add = @import("tailwind_add.zig");
 
 const version = @import("version.zig").version;
 
@@ -164,7 +165,8 @@ pub fn main(init: std.process.Init) !void {
             if (code != 0) std.process.exit(code);
         },
         .add, .remove => {
-            const code = try pwa_mod.run(io, allocator, cmd == .add, rest);
+            const tailwind = cmd == .add and rest.len == 1 and std.mem.eql(u8, rest[0], "tailwind");
+            const code = if (tailwind) try tailwind_add.run(io, allocator) else try pwa_mod.run(io, allocator, cmd == .add, rest);
             if (code != 0) std.process.exit(code);
         },
         .dev => {
@@ -190,6 +192,7 @@ test {
     _ = cli_args;
     _ = @import("fmt_cmd.zig");
     _ = @import("dev_errors.zig");
+    _ = @import("tailwind_add.zig");
     _ = @import("template_fmt.zig");
     _ = @import("feature.zig");
     _ = @import("feature_access.zig");
