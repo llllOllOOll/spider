@@ -42,6 +42,21 @@ fn classOf(comptime T: type) Class {
     };
 }
 
+/// What a value of type `T` is, in the words of a template, with the Zig
+/// type after it: "text ([]const u8)", "a number (u32)".
+fn described(comptime T: type) []const u8 {
+    const words = switch (classOf(T)) {
+        .string => "text",
+        .html => "HTML",
+        .boolean => "true/false",
+        .number => "a number",
+        .object => "a record",
+        .list => "a list",
+        .unsupported => return @typeName(T),
+    };
+    return words ++ " (" ++ @typeName(T) ++ ")";
+}
+
 /// A list item templates read: a struct, a RawHtml or a string.
 fn isItem(comptime T: type) bool {
     if (T == RawHtml) return true;
@@ -211,7 +226,7 @@ fn useProblem(comptime Data: type, comptime path: []const u8, comptime kind: any
         if (std.mem.eql(u8, name, "len") and is_last and (cls_here == .list or cls_here == .string or cls_here == .html)) return null;
         if (cls_here != .object and walked.len > 0) {
             if (optional) return null;
-            return where ++ "`" ++ path ++ "`: `" ++ walked ++ "` is " ++ @typeName(T) ++ ", which has no fields";
+            return where ++ "`" ++ path ++ "`: `" ++ walked ++ "` is " ++ described(T) ++ ", which has no fields";
         }
         const S = objectOf(T);
         if (!@hasField(S, name)) {
@@ -229,18 +244,18 @@ fn useProblem(comptime Data: type, comptime path: []const u8, comptime kind: any
         }
         T = F;
         if (bracket != null) {
-            if (classOf(F) != .list) return where ++ "`" ++ walked ++ "` is looped over but is " ++ @typeName(F) ++ ", not a list";
+            if (classOf(F) != .list) return where ++ "`" ++ walked ++ "` is looped over but is " ++ described(F) ++ ", not a list";
             T = itemOf(F);
             walked = walked ++ "[]";
         }
     }
     const cls = classOf(T);
     return switch (kind) {
-        .text => if (cls == .object or cls == .list) where ++ "`" ++ path ++ "` is printed but is " ++ @typeName(T) ++ " (it would render nothing): print one of its fields" else null,
-        .iter => if (cls != .list) where ++ "`for (" ++ path ++ ")`: " ++ @typeName(T) ++ " is not a list" else null,
-        .prop_int => if (cls != .number) where ++ "`" ++ path ++ "` goes to an int prop but is " ++ @typeName(T) else null,
-        .prop_bool => if (cls != .boolean) where ++ "`" ++ path ++ "` goes to a bool prop but is " ++ @typeName(T) else null,
-        .prop_string => if (cls != .string and cls != .html) where ++ "`" ++ path ++ "` goes to a string prop but is " ++ @typeName(T) else null,
+        .text => if (cls == .object or cls == .list) where ++ "`" ++ path ++ "` is printed but is " ++ described(T) ++ " (it would render nothing): print one of its fields" else null,
+        .iter => if (cls != .list) where ++ "`for (" ++ path ++ ")`: " ++ described(T) ++ " is not a list" else null,
+        .prop_int => if (cls != .number) where ++ "`" ++ path ++ "` goes to an int prop but is " ++ described(T) else null,
+        .prop_bool => if (cls != .boolean) where ++ "`" ++ path ++ "` goes to a bool prop but is " ++ described(T) else null,
+        .prop_string => if (cls != .string and cls != .html) where ++ "`" ++ path ++ "` goes to a string prop but is " ++ described(T) else null,
         .prop_one_of => oneOfProblem(T, path, values),
         .cond, .prop_any => null,
         else => "unknown manifest kind",
@@ -251,7 +266,7 @@ fn useProblem(comptime Data: type, comptime path: []const u8, comptime kind: any
 /// is one of them. Text is checked when it is rendered.
 fn oneOfProblem(comptime T: type, comptime path: []const u8, comptime values: []const u8) ?[]const u8 {
     if (classOf(T) != .string and classOf(T) != .html)
-        return "`" ++ path ++ "` goes to a prop that is one of " ++ values ++ " but is " ++ @typeName(T);
+        return "`" ++ path ++ "` goes to a prop that is one of " ++ values ++ " but is " ++ described(T);
     const E = switch (@typeInfo(T)) {
         .optional => |o| o.child,
         else => T,
@@ -294,7 +309,7 @@ test "check: a prop that takes one of some values" {
         try std.testing.expect(comptime problem(Data, "v", .{.{ path, 1, .prop_one_of, false, "", "ready|done" }}) == null);
     }
     try expectProblem(Data, .{.{ "other", 1, .prop_one_of, false, "", "ready|done" }}, "also has `lost`");
-    try expectProblem(Data, .{.{ "count", 1, .prop_one_of, false, "", "ready|done" }}, "is one of ready|done but is u32");
+    try expectProblem(Data, .{.{ "count", 1, .prop_one_of, false, "", "ready|done" }}, "is one of ready|done but is a number (u32)");
 }
 
 fn expectProblem(comptime Data: type, comptime uses: anytype, comptime contains: []const u8) !void {
@@ -315,8 +330,8 @@ test "check: each kind of mismatch, with the view, the line and the fix" {
     try expectProblem(Data, .{.{ "ids", 2, .iter, false, "" }}, "a type templates do not read");
     try expectProblem(Data, .{.{ "title", 2, .iter, false, "" }}, "is not a list");
     try expectProblem(Data, .{.{ "one", 2, .text, false, "" }}, "is printed but is");
-    try expectProblem(Data, .{.{ "books[].title", 2, .prop_int, false, "" }}, "goes to an int prop but is []const u8");
-    try expectProblem(Data, .{.{ "books[].year", 2, .prop_bool, false, "" }}, "goes to a bool prop but is u32");
+    try expectProblem(Data, .{.{ "books[].title", 2, .prop_int, false, "" }}, "goes to an int prop but is text ([]const u8)");
+    try expectProblem(Data, .{.{ "books[].year", 2, .prop_bool, false, "" }}, "goes to a bool prop but is a number (u32)");
     try expectProblem(u32, .{}, "the data must be a struct");
     // A required prop the call leaves out and the data does not have.
     try expectProblem(Data, .{.{ "name", 0, .prop_any, false, "Hello" }}, "view \"books/index\" (in <Hello>): the call does not give the prop `name`, and the data has no `name` to fill it (it has: title, books, kind, ids, one)");

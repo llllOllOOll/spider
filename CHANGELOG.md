@@ -56,6 +56,13 @@ used.
 
 ### Fixed
 
+- **A template's error is on the line of the call that is wrong.** With
+  several calls to one component, a literal of the wrong type or a
+  required prop left out was reported on the line of the first call.
+- **Template errors say what a value is in a template's words**: `text`,
+  `a number`, `true/false`, `a list`, `a record`, with the Zig type after
+  it (`but is text ([]const u8)`), not the Zig type alone
+  (`*const [4:0]u8`).
 - **`spider.sqlite` enforces foreign keys.** SQLite starts every
   connection with them off, and nothing turned them on: `REFERENCES` and
   `ON DELETE` in a migration did nothing, silently. Every connection

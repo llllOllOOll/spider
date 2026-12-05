@@ -326,6 +326,9 @@ const Walk = struct {
         // Where the call is written: what the component reads is reported
         // there (its own lines are in another file).
         const call_line = w.lineOf(try std.fmt.allocPrint(w.a.alc, "<{s}", .{c.name}));
+        // Past this call's `<`: the next call to the same component is
+        // found after it, not here again.
+        if (call_line > 0) w.cursor += 1;
         const found: ?Analyzer.Found = if (w.locals.get(c.name)) |body|
             .{ .name = c.name, .text = body, .local = true }
         else
@@ -627,6 +630,25 @@ test "manifest: a declared prop the call leaves out may come from the caller: op
         if (std.mem.eql(u8, u.path, "title")) try t.expect(!u.optional); // required, no default
     }
     try t.expect(has(uses, "show_tickets", .prop_bool) and has(uses, "title", .prop_any) and has(uses, "label", .prop_any));
+}
+
+test "manifest: a problem in the second call of a component is on that call's line" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const sources = [_]Source{
+        .{ .name = "page", .text = "<Card title=\"a\" year=\"1\" />\n<Card title=\"b\" year=\"x\" />\n<Card year=\"2\" />" },
+        .{ .name = "Card", .text = "-- props: title!, year: int\n<b>{ title } { year }</b>" },
+    };
+    // A literal of the wrong type is a problem of the call; a required prop
+    // the call leaves out is read from the data, on the call's line.
+    var wrong_type: usize = 0;
+    var left_out: usize = 0;
+    for (try analyzeOne(arena.allocator(), &sources, "page")) |u| {
+        if (u.kind == .prop_problem and std.mem.indexOf(u8, u.path, "\"x\" is not") != null) wrong_type = u.line;
+        if (std.mem.eql(u8, u.path, "title")) left_out = u.line;
+    }
+    try t.expectEqual(@as(usize, 2), wrong_type);
+    try t.expectEqual(@as(usize, 3), left_out);
 }
 
 test "manifest: a call that does not fit the component's props is a problem for c.view" {
