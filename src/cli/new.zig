@@ -23,6 +23,7 @@ const env_example_nodb_tmpl = @embedFile("templates/.env.example.nodb.template")
 const dockerignore_tmpl = @embedFile("templates/.dockerignore.template");
 const app_test_tmpl = @embedFile("templates/app_test.zig.template");
 const gitignore_tmpl = @embedFile("templates/.gitignore.template");
+const gitattributes_tmpl = @embedFile("templates/.gitattributes.template");
 const core_mod_tmpl = @embedFile("templates/core_mod.zig.template");
 const features_mod_tmpl = @embedFile("templates/features_mod.zig.template");
 const features_mod_api_tmpl = @embedFile("templates/features_mod.zig.api.template");
@@ -560,6 +561,7 @@ const minimal_files = .{
     .{ "src/features/home/views/index.html", @embedFile("templates/minimal/index.html.template") },
     .{ "src/features/home/views/Hello.html", @embedFile("templates/minimal/Hello.html.template") },
     .{ ".gitignore", @embedFile("templates/minimal/.gitignore.template") },
+    .{ ".gitattributes", gitattributes_tmpl },
 };
 
 /// `spider new <name> --minimal`: main.zig as in every project, one feature
@@ -758,6 +760,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8, ui_ki
         .{ ".dockerignore", dockerignore_tmpl },
         .{ ".env.example", selected_env_example_tmpl },
         .{ ".gitignore", gitignore_tmpl },
+        .{ ".gitattributes", gitattributes_tmpl },
     };
 
     const static_assets = .{
@@ -778,6 +781,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8, ui_ki
             .{ ".dockerignore", dockerignore_tmpl },
             .{ ".env.example", selected_env_example_tmpl },
             .{ ".gitignore", gitignore_tmpl },
+            .{ ".gitattributes", gitattributes_tmpl },
         };
         inline for (api_files) |f| {
             const path = f[0];

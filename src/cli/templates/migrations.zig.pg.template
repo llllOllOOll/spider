@@ -11,14 +11,10 @@ const MIGRATIONS = [_]Migration{
     // {{entry}}
 };
 
+/// What runs of a file: after its `-- migrate:up` line, up to `-- migrate:down`
+/// (with LF or CRLF line ends).
 fn extractUpSection(sql_file: []const u8) []const u8 {
-    const up_marker = "-- migrate:up\n";
-    const down_marker = "-- migrate:down";
-    const start = std.mem.indexOf(u8, sql_file, up_marker) orelse return "";
-    const content_start = start + up_marker.len;
-    const end = std.mem.indexOf(u8, sql_file[content_start..], down_marker) orelse
-        return sql_file[content_start..];
-    return sql_file[content_start .. content_start + end];
+    return spider.migration.upSection(sql_file);
 }
 
 pub fn migrate(alloc: std.mem.Allocator) !void {
@@ -41,11 +37,14 @@ pub fn migrate(alloc: std.mem.Allocator) !void {
         );
         if (checks.len == 0 or checks[0].count == 0) {
             const up_sql = extractUpSection(migration.sql_file);
-            if (up_sql.len > 0 and std.mem.trim(u8, up_sql, " \n\r\t").len > 0) {
-                const sql_z = try a.dupeSentinel(u8, up_sql, 0);
-                try db.queryExecute(void, a, sql_z);
-                std.debug.print("MIGRATION: ran {s}\n", .{migration.version});
+            // Recorded as run, an empty one would never run again.
+            if (std.mem.trim(u8, up_sql, " \n\r\t").len == 0) {
+                std.debug.print("MIGRATION: {s} has no SQL to run (after its \"-- migrate:up\" line)\n", .{migration.version});
+                return error.EmptyMigration;
             }
+            const sql_z = try a.dupeSentinel(u8, up_sql, 0);
+            try db.queryExecute(void, a, sql_z);
+            std.debug.print("MIGRATION: ran {s}\n", .{migration.version});
             try db.query(void, a,
                 "INSERT INTO schema_migrations (version) VALUES ($1)",
                 .{migration.version},

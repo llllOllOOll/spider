@@ -86,12 +86,14 @@ pub fn listProblem(comptime owner: []const u8, comptime list: []const Migration)
     return null;
 }
 
-// internal: the part of a migration file that runs: what follows a
-// `-- migrate:up` line (from the start when there is none: a module's files
-// have none), up to a `-- migrate:down` line (to the end when there is
-// none). The down part never runs. One pass over the file: listProblem
-// runs it at compile time on every migration (see checkBranches).
+/// The part of a migration file that runs: what follows a `-- migrate:up`
+/// line (from the start when there is none: a module's files have none),
+/// up to a `-- migrate:down` line (to the end when there is none). The
+/// down part never runs. Lines may end in CRLF, and the markers may have
+/// spaces after them.
 pub fn upSection(sql: []const u8) []const u8 {
+    // One pass over the file: listProblem runs it at compile time on every
+    // migration (see checkBranches).
     const up = "-- migrate:up";
     const down = "-- migrate:down";
     // Where the line after the up line begins, once it is found.

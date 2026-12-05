@@ -210,7 +210,10 @@ pub fn migrating() bool {
 pub fn inspecting() bool {
     return env.get("SPIDER_CHECK") != null or env.get("SPIDER_ROUTES") != null;
 }
-// internal: migration steps, keys and checksums, for spider.pg.migrations.
+/// The rules of a migration file: `migration.upSection(sql)` is the part
+/// that runs, after a `-- migrate:up` line and up to `-- migrate:down`
+/// (LF or CRLF). The `src/core/db/migrations.zig` that `spider new` writes
+/// runs it.
 pub const migration = @import("core/migration.zig");
 // internal: the template engine's file; apps use `spider.Template` and `c.view`.
 pub const template = @import("render/template.zig");

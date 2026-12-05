@@ -48,6 +48,10 @@ pub const Response = http.Response;
 /// A feature's access contract: see routing/expect_routes.zig.
 pub const expectRoutes = @import("routing/expect_routes.zig").expectRoutes;
 
+// internal: the rules of a migration file, for the CLI's `spider migrate`
+// (it builds this file alone, as its spider_testing module).
+pub const migration_file = @import("core/migration.zig");
+
 /// The app follows Spider's conventions (conventions.zig): fails with
 /// `error.ConventionsViolated`, listing each problem with its file, line
 /// and fix — the same report as `spider check`. Warnings alone do not

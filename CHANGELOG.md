@@ -56,6 +56,16 @@ used.
 
 ### Fixed
 
+- **A migration with CRLF line ends runs.** The `src/core/db/migrations.zig`
+  that `spider new` writes looked for `-- migrate:up` followed by `\n`: a
+  file checked out with CRLF (Git on Windows does it by default) ran
+  nothing and was recorded as run, so its table was never made. It now
+  calls `spider.migration.upSection`, the server's rule, and a migration
+  with no SQL to run stops the app (`error.EmptyMigration`) instead of
+  being recorded. An app made before keeps its own copy: replace the body
+  of its `extractUpSection` with `return spider.migration.upSection(sql_file);`.
+  `spider migrate` reads the files the same way. `spider new` writes a
+  `.gitattributes` that keeps LF line ends in every text file.
 - **A component that names `slot` in its `-- props:` gets the content
   between its tags.** In a release build (templates compiled by Elroy) the
   slot came out empty, without a warning, while a Debug build showed it.

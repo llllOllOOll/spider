@@ -101,6 +101,14 @@ pub fn registerMigration(io: std.Io, allocator: std.mem.Allocator, root_dir: std
     }
 }
 
+/// Where the next entry of the MIGRATIONS list goes: the start of the
+/// line that closes it (`};`).
+fn listEnd(text: []const u8) ?usize {
+    const start = std.mem.indexOf(u8, text, "const MIGRATIONS = [_]Migration{") orelse return null;
+    const close = std.mem.indexOfPos(u8, text, start, "\n};") orelse return null;
+    return close + 1;
+}
+
 pub fn updateMigrationsZig(io: std.Io, allocator: std.mem.Allocator, root_dir: std.Io.Dir, timestamp: u64, plural: []const u8, migrations_zig_tmpl: []const u8) !void {
     const migrations_zig_path = "src/core/db/migrations.zig";
 
@@ -118,8 +126,7 @@ pub fn updateMigrationsZig(io: std.Io, allocator: std.mem.Allocator, root_dir: s
         defer allocator.free(content);
         try fs_utils.writeFile(io, root_dir, migrations_zig_path, content);
     } else {
-        const marker = "};\n\nfn extractUpSection";
-        const pos = std.mem.indexOf(u8, existing, marker) orelse {
+        const pos = listEnd(existing) orelse {
             std.debug.print("warning: could not find MIGRATIONS closing in migrations.zig\n", .{});
             return;
         };
@@ -157,4 +164,26 @@ test "registerMigration: a project with a list gets the entry, and db/mod.zig an
     const core = try tmp.dir.readFileAlloc(io, "src/core/mod.zig", std.testing.allocator, .limited(4096));
     defer std.testing.allocator.free(core);
     try std.testing.expect(std.mem.indexOf(u8, core, "pub const db = @import(\"db/mod.zig\");") != null);
+}
+
+test "registerMigration: the list that spider new writes gets each new entry" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = "const std = @import(\"std\");\n" });
+    try tmp.dir.createDirPath(io, "src/core/db");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/core/mod.zig", .data = "pub const db = @import(\"db/mod.zig\");\n" });
+    inline for (.{ "templates/migrations.zig.sqlite.template", "templates/migrations.zig.pg.template" }) |path| {
+        const tmpl = @embedFile(path);
+        try tmp.dir.writeFile(io, .{ .sub_path = "src/core/db/migrations.zig", .data = tmpl });
+        try registerMigration(io, std.testing.allocator, tmp.dir, 1791667710, "rooms", tmpl);
+        try registerMigration(io, std.testing.allocator, tmp.dir, 1791667711, "books", tmpl);
+        const list = try tmp.dir.readFileAlloc(io, "src/core/db/migrations.zig", std.testing.allocator, .limited(16 * 1024));
+        defer std.testing.allocator.free(list);
+        const rooms = std.mem.indexOf(u8, list, "\"1791667710_create_rooms\"").?;
+        const books = std.mem.indexOf(u8, list, "\"1791667711_create_books\"").?;
+        try std.testing.expect(rooms < books);
+        // Both inside the list.
+        try std.testing.expect(books < listEnd(list).?);
+    }
 }
