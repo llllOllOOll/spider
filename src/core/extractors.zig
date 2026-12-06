@@ -54,8 +54,9 @@ pub fn Path(comptime T: type, comptime name: []const u8) type {
 /// }
 /// ```
 ///
-/// An error of `parseForm` (`error.BodyEmpty` for a request without a
-/// body) is the request's error, and the handler is not called.
+/// An error of `parseForm` (`error.InvalidNumber` for a number field
+/// holding text) is the request's error, and the handler is not called. A
+/// request without a body is a form with no fields.
 pub fn Form(comptime T: type) type {
     return struct {
         // internal: how the server tells the extractors apart.

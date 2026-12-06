@@ -61,6 +61,12 @@ used.
   that runs every hour kept the process alive for up to an hour. Stopping
   now wakes the job; a run in progress still finishes first.
 
+- **A form posted with an empty body is a form with no fields.**
+  `spider.Form(T)` and `c.parseForm(T)` answered 400 (`error.BodyEmpty`)
+  to a request without a body, which is what a browser sends for a form
+  whose only field is an unchecked box. Every field now takes its
+  default, as for any field the form does not send.
+
 - **Connection deadlines work on Windows with zio, the default backend.**
   A client that connected and sent nothing, sent a head or a body too
   slowly, or stopped reading an SSE stream held its connection forever:

@@ -835,12 +835,18 @@ pub const Ctx = struct {
     /// whatever its default: a browser sends nothing for an unchecked box.
     /// Check what must be there after parsing.
     ///
+    /// A request with no body is a form with no fields (a browser sends
+    /// nothing for a form whose only field is an unchecked box): every
+    /// field takes its default.
+    ///
     /// `error.InvalidNumber` (a 400) when a number field holds text that is
     /// not a number of the field's type ("12,50", "abc", a value too big);
-    /// `error.BodyEmpty` when the request has no body; `error.MissingField`
-    /// when a multipart form lacks a non-optional `UploadedFile`.
+    /// `error.MissingField` when a multipart form lacks a non-optional
+    /// `UploadedFile`.
     pub fn parseForm(self: *Ctx, comptime T: type) !T {
-        const body = self.body orelse return error.BodyEmpty;
+        // A form with nothing to send (its only field an unchecked box)
+        // comes with an empty body: it is a form with no fields.
+        const body = self.body orelse return emptyForm(self.arena, T);
         const ct = self.header("content-type");
         if (ct) |content_type| {
             if (@import("../binding/multipart.zig").extractBoundary(content_type)) |boundary| {
@@ -850,6 +856,12 @@ pub const Ctx = struct {
             }
         }
         var parser = try @import("../binding/form_parser.zig").FormParser.init(self.arena, body);
+        defer parser.deinit();
+        return try parser.parse(T);
+    }
+
+    fn emptyForm(arena: std.mem.Allocator, comptime T: type) !T {
+        var parser = try @import("../binding/form_parser.zig").FormParser.init(arena, null);
         defer parser.deinit();
         return try parser.parse(T);
     }

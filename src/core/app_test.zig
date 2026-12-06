@@ -68,6 +68,10 @@ fn formOnly(form: Form(UpdateForm), c: *Ctx) !Response {
     return c.text(form.value.name, .{});
 }
 
+fn formAge(form: Form(struct { age: i32 = 0 }), c: *Ctx) !Response {
+    return c.text(try std.fmt.allocPrint(c.arena, "{d}", .{form.value.age}), .{});
+}
+
 fn comboCtxFirst(c: *Ctx, id: Path(i64, "id"), form: Form(UpdateForm)) !Response {
     return c.text(try std.fmt.allocPrint(c.arena, "{d}:{s}", .{ id.value, form.value.name }), .{});
 }
@@ -186,7 +190,7 @@ test "Form extractor: success" {
     try std.testing.expectEqualStrings("hello", resp.body.?);
 }
 
-test "Form extractor: parse failure -> the parse error (400) with detail" {
+test "Form extractor: an empty body is a form with no fields" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alc = arena.allocator();
@@ -195,9 +199,24 @@ test "Form extractor: parse failure -> the parse error (400) with detail" {
     defer s.deinit();
     _ = s.post("/form", formOnly, .{});
 
-    // No body at all -> Ctx.parseForm returns error.BodyEmpty.
-    const r = try dispatchErr(NoDeco, &s, .POST, "/form", alc, null);
-    try std.testing.expectEqual(error.BodyEmpty, r.err);
+    // What a browser sends for a form whose only field is an unchecked
+    // box: nothing. Every field takes its default.
+    const resp = try dispatch(NoDeco, &s, .POST, "/form", alc, null);
+    try std.testing.expectEqual(std.http.Status.ok, resp.status);
+    try std.testing.expectEqualStrings("", resp.body.?);
+}
+
+test "Form extractor: parse failure -> the parse error (400) with detail" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alc = arena.allocator();
+
+    var s = Server(NoDeco).init();
+    defer s.deinit();
+    _ = s.post("/form", formAge, .{});
+
+    const r = try dispatchErr(NoDeco, &s, .POST, "/form", alc, "age=abc");
+    try std.testing.expectEqual(error.InvalidNumber, r.err);
     try std.testing.expectEqualStrings("invalid form body", r.detail.?);
     try std.testing.expectEqual(std.http.Status.bad_request, context_mod.statusForError(r.err));
 }
