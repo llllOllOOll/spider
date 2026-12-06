@@ -56,6 +56,15 @@ used.
 
 ### Fixed
 
+- **Templates read from disk are fast again in a Debug build.** Telling a
+  script's `if (` from the template's (inside `onclick`, `hx-on`, `@event`,
+  `x-...`) read the template from its start at every interpolation and
+  every block, so parsing grew with the square of the template's size. A
+  Debug build parses the templates on disk at every request: a page with
+  a few components took about ten times as long. The parser now reads the
+  template once. Embedded templates (release builds) are parsed once, at
+  startup, and were not affected in serving.
+
 - **An app with a long-interval job ends at once.** Stopping the server
   waited for each `spider.every` job to finish its current wait, so a job
   that runs every hour kept the process alive for up to an hour. Stopping

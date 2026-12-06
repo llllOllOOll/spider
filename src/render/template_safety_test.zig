@@ -429,6 +429,29 @@ test "js attribute: also inside a template if body" {
     );
 }
 
+test "js attribute: parsing takes time in proportion to the template's size" {
+    // Telling a script's `if (` from the template's once read the template
+    // from its start at every interpolation and every block: a page of a
+    // few thousand of them took seconds to parse, on every request of a
+    // Debug build. 3000 rows, at the top and inside a for body.
+    var src: std.ArrayList(u8) = .empty;
+    defer src.deinit(t.allocator);
+    const row = "<li class=\"row\" @click=\"if (open) { open = false }\">{ name } if (on) { <b>{ name }</b> }</li>\n";
+    for (0..1500) |_| try src.appendSlice(t.allocator, row);
+    try src.appendSlice(t.allocator, "for (items) |item| {\n");
+    for (0..1500) |_| try src.appendSlice(t.allocator, row);
+    try src.appendSlice(t.allocator, "}\n");
+
+    const io = t.io;
+    const started = std.Io.Clock.Timestamp.now(io, .awake);
+    var tmpl = try Template.init(t.allocator, src.items);
+    defer tmpl.deinit();
+    const took = started.durationTo(std.Io.Clock.Timestamp.now(io, .awake)).raw.toMilliseconds();
+    // Linear: a few milliseconds even in Debug. The bound leaves room for
+    // a slow machine.
+    try t.expect(took < 1000);
+}
+
 test "js attribute: an if in class is still the template's" {
     var comps: Comps = .{};
     defer comps.deinit();

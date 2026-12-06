@@ -217,6 +217,9 @@ pub const Parser = struct {
     /// Log a syntax error with its line and the fix (spider check reports
     /// it itself and turns this off).
     log_failure: bool = true,
+    /// Whether a position is inside a JavaScript attribute, read once
+    /// along the template.
+    js_scan: JsAttributeScan = .{},
 
     /// The last line break of `template` is not output: it is the one an
     /// editor ends every file with, and a component would leave it as a
@@ -280,7 +283,9 @@ pub const Parser = struct {
         }
 
         while (p.pos < p.template.len) {
-            const in_js = inJsAttribute(p.template, p.pos);
+            const rest = p.template[p.pos..];
+            const block = std.mem.startsWith(u8, rest, "if (") or std.mem.startsWith(u8, rest, "for (");
+            const in_js = block and p.js_scan.at(p.template, p.pos);
             if (!in_js and std.mem.startsWith(u8, p.template[p.pos..], "if (")) {
                 const start = p.pos;
                 const node = try p.parseIf();
@@ -289,7 +294,7 @@ pub const Parser = struct {
                 const start = p.pos;
                 const node = try p.parseFor();
                 try appendBlock(p.alc, &nodes, p.template, start, &p.pos, node);
-            } else if (opensInterpolation(p.template, p.pos)) {
+            } else if (opensInterpolation(&p.js_scan, p.template, p.pos)) {
                 const node = try p.parseInterpolation();
                 try nodes.append(p.alc, node);
             } else if (p.template[p.pos] == '<' and p.pos + 1 < p.template.len and isUpperCase(p.template[p.pos + 1])) {
@@ -428,8 +433,8 @@ pub const Parser = struct {
             }
             const remaining = p.template[p.pos..];
             if ((std.mem.startsWith(u8, remaining, "if (") or std.mem.startsWith(u8, remaining, "for (")) and
-                !inJsAttribute(p.template, p.pos)) break;
-            if (opensInterpolation(p.template, p.pos)) break;
+                !p.js_scan.at(p.template, p.pos)) break;
+            if (opensInterpolation(&p.js_scan, p.template, p.pos)) break;
             if (p.template[p.pos] == '<' and p.pos + 1 < p.template.len and isUpperCase(p.template[p.pos + 1])) break;
             p.pos += 1;
         }
@@ -438,51 +443,72 @@ pub const Parser = struct {
     }
 };
 
-/// True when `pos` is inside the quoted value of an attribute that holds
-/// JavaScript: `on…` (onclick), `hx-on…`, `@event`, Alpine's `x-…` and
-/// `:bind`. There `if (` and `for (` are the script's, not the template's:
-/// `hx-on::after-request="if (event.detail.successful) { … }"` used to lose
-/// its code. `{ expr }` is still a template interpolation there. In any
-/// other attribute (`class="step if (current) { active }"`) and in text,
-/// `if` / `for` are the template's, as always. Scans from the start of
-/// `str`, skipping `{ … }` and `{{ … }}` so the quotes inside an
-/// interpolation are not taken for the attribute's.
-pub fn inJsAttribute(str: []const u8, pos: usize) bool {
-    var i: usize = 0;
-    var in_tag = false;
-    var quote: u8 = 0;
-    var js = false;
-    while (i < pos and i < str.len) {
-        const rest = str[i..];
-        if (std.mem.startsWith(u8, rest, "{{")) {
-            const close = std.mem.indexOfPos(u8, str, i + 2, "}}") orelse return false;
-            i = close + 2;
-            continue;
-        }
-        if (std.mem.startsWith(u8, rest, "{ ")) {
-            const close = std.mem.indexOfPos(u8, str, i + 2, " }") orelse return false;
-            if (close + 2 > pos) return quote != 0 and js; // pos is inside the interpolation
-            i = close + 2;
-            continue;
-        }
-        const ch = str[i];
-        if (quote != 0) {
-            if (ch == quote) {
-                quote = 0;
-                js = false;
+/// Whether a position is inside the quoted value of an attribute that
+/// holds JavaScript: `on…` (onclick), `hx-on…`, `@event`, Alpine's `x-…`
+/// and `:bind`. There `if (` and `for (` are the script's, not the
+/// template's: `hx-on::after-request="if (event.detail.successful) { … }"`
+/// used to lose its code. `{ expr }` is still a template interpolation
+/// there. In any other attribute (`class="step if (current) { active }"`)
+/// and in text, `if` / `for` are the template's, as always.
+///
+/// A parser asks at every step, walking forward: each answer resumes the
+/// scan where the last one stopped, so a template is read once, not once
+/// per question (that made parsing quadratic). A position before the last
+/// one starts over from the beginning. `{ … }` and `{{ … }}` are skipped,
+/// so the quotes inside an interpolation are not taken for the attribute's.
+pub const JsAttributeScan = struct {
+    str: []const u8 = "",
+    /// The next character to read.
+    i: usize = 0,
+    /// The first position the state below answers for: the start of the
+    /// interpolation the scan just skipped, else `i`.
+    valid_from: usize = 0,
+    /// Where an interpolation that is never closed starts: past it, false.
+    unclosed_at: ?usize = null,
+    in_tag: bool = false,
+    quote: u8 = 0,
+    js: bool = false,
+
+    pub fn at(scan: *JsAttributeScan, str: []const u8, pos: usize) bool {
+        if (str.ptr != scan.str.ptr or str.len != scan.str.len or pos < scan.valid_from) scan.* = .{ .str = str };
+        if (scan.unclosed_at) |unclosed| if (pos > unclosed) return false;
+        while (scan.i < pos and scan.i < str.len) {
+            const rest = str[scan.i..];
+            const close_text: ?[]const u8 = if (std.mem.startsWith(u8, rest, "{{")) "}}" else if (std.mem.startsWith(u8, rest, "{ ")) " }" else null;
+            if (close_text) |close_with| {
+                const close = std.mem.indexOfPos(u8, str, scan.i + 2, close_with) orelse {
+                    scan.unclosed_at = scan.i;
+                    return false;
+                };
+                scan.valid_from = scan.i;
+                scan.i = close + 2;
+                continue;
             }
-        } else if (!in_tag) {
-            if (ch == '<' and i + 1 < str.len and std.ascii.isAlphabetic(str[i + 1])) in_tag = true;
-        } else if (ch == '>') {
-            in_tag = false;
-        } else if (ch == '"' or ch == '\'') {
-            quote = ch;
-            js = isJsAttributeName(attributeNameBefore(str, i));
+            scan.step(str[scan.i]);
+            scan.i += 1;
+            scan.valid_from = scan.i;
         }
-        i += 1;
+        return scan.quote != 0 and scan.js;
     }
-    return quote != 0 and js;
-}
+
+    fn step(scan: *JsAttributeScan, ch: u8) void {
+        const str = scan.str;
+        const i = scan.i;
+        if (scan.quote != 0) {
+            if (ch == scan.quote) {
+                scan.quote = 0;
+                scan.js = false;
+            }
+        } else if (!scan.in_tag) {
+            if (ch == '<' and i + 1 < str.len and std.ascii.isAlphabetic(str[i + 1])) scan.in_tag = true;
+        } else if (ch == '>') {
+            scan.in_tag = false;
+        } else if (ch == '"' or ch == '\'') {
+            scan.quote = ch;
+            scan.js = isJsAttributeName(attributeNameBefore(str, i));
+        }
+    }
+};
 
 /// The attribute name before the `=` that precedes the quote at `quote_at`.
 fn attributeNameBefore(str: []const u8, quote_at: usize) []const u8 {
@@ -503,9 +529,9 @@ fn attributeNameBefore(str: []const u8, quote_at: usize) []const u8 {
 /// attribute only a plain one does (`{ id }`, `{ user.name }`,
 /// `{ title ?? "x" }`); any other `{ ... }` there is the script's own block
 /// (`if (open) { open = false }`) and stays text.
-fn opensInterpolation(str: []const u8, pos: usize) bool {
+fn opensInterpolation(scan: *JsAttributeScan, str: []const u8, pos: usize) bool {
     if (!std.mem.startsWith(u8, str[pos..], "{ ")) return false;
-    if (!inJsAttribute(str, pos)) return true;
+    if (!scan.at(str, pos)) return true;
     const close = std.mem.indexOfPos(u8, str, pos + 2, " }") orelse return false;
     return isPlainExpr(str[pos + 2 .. close]);
 }
@@ -653,6 +679,7 @@ pub fn parseTextNodes(alc: std.mem.Allocator, str: []const u8) ParseError![]Node
     errdefer nodes.deinit(alc);
 
     var pos: usize = 0;
+    var js_scan: JsAttributeScan = .{};
     // Same rationale as Parser.raw_skip_close (see parseText): <script>/
     // <style> bodies are raw, but their opening tag's own attributes still
     // go through normal interpolation handling. This is a plain local var
@@ -702,7 +729,7 @@ pub fn parseTextNodes(alc: std.mem.Allocator, str: []const u8) ParseError![]Node
             try nodes.append(alc, Node{ .text = literal });
             continue;
         }
-        if (opensInterpolation(str, pos)) {
+        if (opensInterpolation(&js_scan, str, pos)) {
             pos += 2;
             const expr_start = pos;
             while (pos < str.len) {
@@ -716,11 +743,11 @@ pub fn parseTextNodes(alc: std.mem.Allocator, str: []const u8) ParseError![]Node
         } else if (std.mem.startsWith(u8, remaining, "{ slot }")) {
             try nodes.append(alc, Node{ .interpolation = try alc.dupe(u8, "slot") });
             pos += "{ slot }".len;
-        } else if (std.mem.startsWith(u8, remaining, "if (") and !inJsAttribute(str, pos)) {
+        } else if (std.mem.startsWith(u8, remaining, "if (") and !js_scan.at(str, pos)) {
             const start = pos;
             const node = try parseIfNode(alc, str, &pos);
             try appendBlock(alc, &nodes, str, start, &pos, node);
-        } else if (std.mem.startsWith(u8, remaining, "for (") and !inJsAttribute(str, pos)) {
+        } else if (std.mem.startsWith(u8, remaining, "for (") and !js_scan.at(str, pos)) {
             const start = pos;
             const at = remaining;
             pos += 5;
@@ -778,10 +805,10 @@ pub fn parseTextNodes(alc: std.mem.Allocator, str: []const u8) ParseError![]Node
                     (std.mem.startsWith(u8, r, "<script") or std.mem.startsWith(u8, r, "<style") or
                         std.mem.startsWith(u8, r, "<!--"))) break;
                 if (std.mem.startsWith(u8, r, "{{")) break;
-                if (opensInterpolation(str, pos)) break;
+                if (opensInterpolation(&js_scan, str, pos)) break;
                 if (std.mem.startsWith(u8, r, "{ slot }")) break;
                 if ((std.mem.startsWith(u8, r, "if (") or std.mem.startsWith(u8, r, "for (")) and
-                    !inJsAttribute(str, pos)) break;
+                    !js_scan.at(str, pos)) break;
                 if (pos < str.len and str[pos] == '<' and pos + 1 < str.len and isUpperCase(str[pos + 1])) break;
                 pos += 1;
             }
@@ -962,4 +989,67 @@ fn logFailure(source: []const u8, name: ?[]const u8) void {
     else
         "template";
     log("{s}: {s}: {s}\n    fix: {s}", .{ where, f.snippet, f.message, f.fix });
+}
+
+test "JsAttributeScan walking forward answers as a scan from the start" {
+    const sources = [_][]const u8{
+        \\<form hx-on::after-request="if (event.detail.successful) { document.getElementById('m').close(); }">x</form>
+        ,
+        \\<a hx-on:click="if (ok) { go('{ id }') }" class="a { cls }">x { name } if (on) { <b>y</b> }</a>
+        ,
+        \\<p title='{ t ?? "x" }' @click="open = !open">{{ raw }} <i x-show="a > b">z</i></p>
+        ,
+        \\<b onclick="f('{ unclosed')">x</b> <i @click="g()">y</i>
+        ,
+        \\<b x-data="{ a: 1 }">{{ never closed
+    };
+    for (sources) |src| {
+        var scan: JsAttributeScan = .{};
+        for (0..src.len + 1) |pos| {
+            var fresh: JsAttributeScan = .{};
+            try std.testing.expectEqual(fresh.at(src, pos), scan.at(src, pos));
+            try std.testing.expectEqual(scanFromStart(src, pos), scan.at(src, pos));
+        }
+        // Asking again further back starts over and still agrees.
+        try std.testing.expectEqual(scanFromStart(src, src.len / 3), scan.at(src, src.len / 3));
+    }
+}
+
+/// The scan from the start, as it was before JsAttributeScan: the reference
+/// for the test above.
+fn scanFromStart(str: []const u8, pos: usize) bool {
+    var i: usize = 0;
+    var in_tag = false;
+    var quote: u8 = 0;
+    var js = false;
+    while (i < pos and i < str.len) {
+        const rest = str[i..];
+        if (std.mem.startsWith(u8, rest, "{{")) {
+            const close = std.mem.indexOfPos(u8, str, i + 2, "}}") orelse return false;
+            i = close + 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rest, "{ ")) {
+            const close = std.mem.indexOfPos(u8, str, i + 2, " }") orelse return false;
+            if (close + 2 > pos) return quote != 0 and js;
+            i = close + 2;
+            continue;
+        }
+        const ch = str[i];
+        if (quote != 0) {
+            if (ch == quote) {
+                quote = 0;
+                js = false;
+            }
+        } else if (!in_tag) {
+            if (ch == '<' and i + 1 < str.len and std.ascii.isAlphabetic(str[i + 1])) in_tag = true;
+        } else if (ch == '>') {
+            in_tag = false;
+        } else if (ch == '"' or ch == '\'') {
+            quote = ch;
+            js = isJsAttributeName(attributeNameBefore(str, i));
+        }
+        i += 1;
+    }
+    return quote != 0 and js;
 }
