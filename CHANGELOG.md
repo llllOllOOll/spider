@@ -56,6 +56,11 @@ used.
 
 ### Fixed
 
+- **An app with a long-interval job ends at once.** Stopping the server
+  waited for each `spider.every` job to finish its current wait, so a job
+  that runs every hour kept the process alive for up to an hour. Stopping
+  now wakes the job; a run in progress still finishes first.
+
 - **Connection deadlines work on Windows with zio, the default backend.**
   A client that connected and sent nothing, sent a head or a body too
   slowly, or stopped reading an SSE stream held its connection forever:

@@ -1062,8 +1062,20 @@ const IntervalEntry = struct {
     ms: u64,
     callback: *const fn (*Hub, std.Io) void,
     running: std.atomic.Value(bool) = std.atomic.Value(bool).init(true),
+    /// Set by `stopInterval`: ends the wait between two runs at once.
+    stopped: std.Io.Event = .unset,
     thread: ?std.Thread = null,
 };
+
+/// Asks the job to end and wakes it from its wait: `deinit` joins it right
+/// after, so a job with a long interval (an hour) does not keep the app
+/// from ending. A run in progress finishes first.
+fn stopInterval(entry: *IntervalEntry) void {
+    entry.running.store(false, .release);
+    // The job waits on its own Io.Threaded; the wake is a plain futex wake,
+    // the same from any Io.Threaded.
+    entry.stopped.set(std.Io.Threaded.global_single_threaded.io());
+}
 
 fn intervalLoop(entry: *IntervalEntry) void {
     // The job's own Io, made on its thread: the server's Io is not one a
@@ -1072,18 +1084,45 @@ fn intervalLoop(entry: *IntervalEntry) void {
     defer threaded.deinit();
     const io = threaded.io();
     while (entry.running.load(.acquire)) {
-        // A relative wait, so the monotonic clock: it does not jump when
-        // the system's time is set.
-        std.Io.sleep(
-            io,
-            std.Io.Duration.fromMilliseconds(@as(i64, @intCast(entry.ms))),
-            .awake,
-        ) catch {};
+        waitInterval(entry, io);
         if (entry.running.load(.acquire)) {
             entry.callback(entry.hub, io);
         }
     }
 }
+
+/// The interval, or less when the job is stopped. The monotonic clock: it
+/// does not jump when the system's time is set.
+fn waitInterval(entry: *IntervalEntry, io: std.Io) void {
+    const deadline = std.Io.Clock.Timestamp.fromNow(io, .{
+        .raw = .fromMilliseconds(@as(i64, @intCast(entry.ms))),
+        .clock = .awake,
+    });
+    while (true) {
+        // error.Timeout also comes back on a spurious wake-up: wait again
+        // until the deadline.
+        entry.stopped.waitTimeout(io, .{ .deadline = deadline }) catch |err| switch (err) {
+            error.Timeout => if (deadline.durationFromNow(io).raw.nanoseconds > 0) continue,
+            error.Canceled => {},
+        };
+        return;
+    }
+}
+
+test "a stopped job ends at once, not after its interval" {
+    var hub: Hub = undefined;
+    var entry: IntervalEntry = .{ .hub = &hub, .ms = 10_000, .callback = jobFn(jobTestNothing) };
+    const io = std.testing.io;
+    const started = std.Io.Clock.Timestamp.now(io, .awake);
+    const t = try std.Thread.spawn(.{}, intervalLoop, .{&entry});
+    try std.Io.sleep(io, .fromMilliseconds(50), .awake);
+    stopInterval(&entry);
+    t.join();
+    const took = started.durationTo(std.Io.Clock.Timestamp.now(io, .awake)).raw.toMilliseconds();
+    try std.testing.expect(took < 2_000);
+}
+
+fn jobTestNothing(_: *Hub, _: std.Io) void {}
 
 var job_test_out: [256]u8 = undefined;
 var job_test_len: std.atomic.Value(usize) = .init(0);
@@ -1212,9 +1251,7 @@ pub fn Server(comptime T: type) type {
 
         /// Frees what the server allocated. Call it with `defer` after `spider.app`.
         pub fn deinit(self: *Self) void {
-            for (self.interval_threads.items) |*e| {
-                e.running.store(false, .release);
-            }
+            for (self.interval_threads.items) |*e| stopInterval(e);
             for (self.interval_threads.items) |*e| {
                 if (e.thread) |t| t.join();
             }
