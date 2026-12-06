@@ -56,11 +56,29 @@ const buildAutoWrapper = handler_mod.buildAutoWrapper;
 const watchdog_mod = @import("watchdog.zig");
 const rbac = @import("../modules/rbac.zig");
 
-const WsRouteHub = struct {
-    handler: Handler,
-    hub: *Hub,
-    threaded: std.Io.Threaded,
-};
+const WsRouteHub = ctx_mod.WsRouteHub;
+
+/// Whether the request `path` is the WebSocket route `pattern`: segment by
+/// segment, a `:name` segment matching any one.
+fn wsPathMatches(pattern: []const u8, path: []const u8) bool {
+    var want = std.mem.tokenizeScalar(u8, pattern, '/');
+    var got = std.mem.tokenizeScalar(u8, path, '/');
+    while (want.next()) |segment| {
+        const actual = got.next() orelse return false;
+        if (segment[0] != ':' and !std.mem.eql(u8, segment, actual)) return false;
+    }
+    return got.next() == null;
+}
+
+test "wsPathMatches: the same path, a :name standing for any segment" {
+    try std.testing.expect(wsPathMatches("/chat", "/chat"));
+    try std.testing.expect(wsPathMatches("/chat", "/chat/"));
+    try std.testing.expect(!wsPathMatches("/chat", "/open"));
+    try std.testing.expect(!wsPathMatches("/chat", "/chat/7"));
+    try std.testing.expect(wsPathMatches("/rooms/:id", "/rooms/7"));
+    try std.testing.expect(!wsPathMatches("/rooms/:id", "/rooms"));
+    try std.testing.expect(!wsPathMatches("/rooms/:id/live", "/rooms/7/dead"));
+}
 
 fn nextFn(c: *Ctx) anyerror!Response {
     if (c._chain_mws.len == 0) {
@@ -677,9 +695,11 @@ fn handleConnection(ctx: ConnCtx) error{Canceled}!void {
             break;
         };
         const response = if (match) |m| blk: {
+            // Two WebSocket routes may share a handler: the path tells
+            // their hubs apart.
             var matched_hub: ?*Hub = null;
             for (ctx.ws_route_hubs) |rh| {
-                if (rh.handler == m.handler) {
+                if (rh.handler == m.handler and wsPathMatches(rh.path, path)) {
                     matched_hub = rh.hub;
                     break;
                 }
@@ -696,6 +716,7 @@ fn handleConnection(ctx: ConnCtx) error{Canceled}!void {
                 ._headers = headers_map,
                 ._decorations = ctx.decorations,
                 ._ws_hub = matched_hub,
+                ._ws_route_hubs = ctx.ws_route_hubs,
                 ._sse_hub = ctx.sse_hub,
                 ._request_id = request_id,
                 ._watch = &watch,
@@ -1263,6 +1284,7 @@ pub fn Server(comptime T: type) type {
             self.router.deinit();
             for (self.ws_route_hubs.items) |*rh| {
                 rh.threaded.deinit();
+                std.heap.smp_allocator.free(rh.path);
                 rh.hub.deinit();
                 std.heap.smp_allocator.destroy(rh.hub);
             }
@@ -1391,6 +1413,7 @@ pub fn Server(comptime T: type) type {
                 .middlewares = comptime route_config.middlewares(config),
                 .meta = comptime route_config.metaOf(config),
                 .reads_params = comptime handler_mod.pathParamNames(@TypeOf(handler)),
+                .reads_hubs = comptime handler_mod.wsHubPaths(@TypeOf(handler)),
             });
             return self;
         }
@@ -1408,6 +1431,7 @@ pub fn Server(comptime T: type) type {
                 .middlewares = comptime route_config.middlewares(config),
                 .meta = comptime route_config.metaOf(config),
                 .reads_params = comptime handler_mod.pathParamNames(@TypeOf(handler)),
+                .reads_hubs = comptime handler_mod.wsHubPaths(@TypeOf(handler)),
             });
             return self;
         }
@@ -1425,6 +1449,7 @@ pub fn Server(comptime T: type) type {
                 .middlewares = comptime route_config.middlewares(config),
                 .meta = comptime route_config.metaOf(config),
                 .reads_params = comptime handler_mod.pathParamNames(@TypeOf(handler)),
+                .reads_hubs = comptime handler_mod.wsHubPaths(@TypeOf(handler)),
             });
             return self;
         }
@@ -1442,6 +1467,7 @@ pub fn Server(comptime T: type) type {
                 .middlewares = comptime route_config.middlewares(config),
                 .meta = comptime route_config.metaOf(config),
                 .reads_params = comptime handler_mod.pathParamNames(@TypeOf(handler)),
+                .reads_hubs = comptime handler_mod.wsHubPaths(@TypeOf(handler)),
             });
             return self;
         }
@@ -1459,6 +1485,7 @@ pub fn Server(comptime T: type) type {
                 .middlewares = comptime route_config.middlewares(config),
                 .meta = comptime route_config.metaOf(config),
                 .reads_params = comptime handler_mod.pathParamNames(@TypeOf(handler)),
+                .reads_hubs = comptime handler_mod.wsHubPaths(@TypeOf(handler)),
             });
             return self;
         }
@@ -1476,6 +1503,7 @@ pub fn Server(comptime T: type) type {
                 .middlewares = comptime route_config.middlewares(config),
                 .meta = comptime route_config.metaOf(config),
                 .reads_params = comptime handler_mod.pathParamNames(@TypeOf(handler)),
+                .reads_hubs = comptime handler_mod.wsHubPaths(@TypeOf(handler)),
             });
             return self;
         }
@@ -1496,7 +1524,9 @@ pub fn Server(comptime T: type) type {
         /// connection closes; `onError` is not called, since no HTTP answer
         /// can be sent any more.
         ///
-        /// Each WebSocket route has a hub of its own (`c.wsHub()`). The route
+        /// Each WebSocket route has a hub of its own: the socket handler
+        /// sends through its `*Ws`, and an ordinary handler takes the hub as
+        /// a parameter, `spider.WsHub("/chat")`. The route
         /// takes no config, so it declares no access: use `wsWith` to say
         /// who may open it. With `require_route_access` on, `listen()`
         /// refuses to start while a route registered with `ws` exists. A
@@ -1526,6 +1556,7 @@ pub fn Server(comptime T: type) type {
             self.router.addRoute(.GET, path, .{ .handler = H, .middlewares = middlewares, .meta = meta }) catch unreachable;
             self.ws_route_hubs.append(std.heap.smp_allocator, .{
                 .handler = H,
+                .path = std.heap.smp_allocator.dupe(u8, path) catch unreachable,
                 .hub = hub_ptr,
                 .threaded = threaded,
             }) catch unreachable;
@@ -1549,6 +1580,7 @@ pub fn Server(comptime T: type) type {
             self.router.add(.GET, path, H) catch unreachable;
             self.ws_route_hubs.append(std.heap.smp_allocator, .{
                 .handler = H,
+                .path = std.heap.smp_allocator.dupe(u8, path) catch unreachable,
                 .hub = hub_ptr,
                 .threaded = threaded,
             }) catch unreachable;
@@ -2239,6 +2271,35 @@ pub fn Server(comptime T: type) type {
             }
         }
 
+        /// The boot check behind `spider.WsHub`: logs every route whose
+        /// handler takes the hub of a path that no WebSocket route serves,
+        /// and fails with error.WsRouteMissing.
+        pub fn checkWsHubs(self: *Self) !void {
+            const list = try self.router.entries(std.heap.page_allocator);
+            defer Router.freeEntries(std.heap.page_allocator, list);
+            // warn under `zig test`: the test runner fails any test that logs at err.
+            const log = if (builtin.is_test) std.log.warn else std.log.err;
+            var missing: usize = 0;
+            for (list) |e| {
+                for (e.route.reads_hubs) |ws_path| {
+                    if (self.hasWsRoute(ws_path)) continue;
+                    missing += 1;
+                    log("route {s} {s} takes spider.WsHub(\"{s}\"), but no WebSocket route is at {s}: add server.ws(\"{s}\", ...) or fix the path", .{ @tagName(e.method), e.path, ws_path, ws_path, ws_path });
+                }
+            }
+            if (missing > 0) {
+                log("{d} spider.WsHub without its WebSocket route; not starting", .{missing});
+                return error.WsRouteMissing;
+            }
+        }
+
+        fn hasWsRoute(self: *Self, path: []const u8) bool {
+            for (self.ws_route_hubs.items) |rh| {
+                if (std.mem.eql(u8, rh.path, path)) return true;
+            }
+            return false;
+        }
+
         /// Starts the server and serves until the process ends. Before the first
         /// connection it runs the features' `boot()` hooks and starts their jobs.
         ///
@@ -2258,7 +2319,9 @@ pub fn Server(comptime T: type) type {
         /// Before it binds the address it runs every module's checks and
         /// fails with `error.ModulesNotReady`, the report in the log, when
         /// one is not ready. It also fails with `error.RouteAccessUndeclared`
-        /// under `require_route_access`, with the error of a module's or a
+        /// under `require_route_access`, with `error.WsRouteMissing` when a
+        /// handler takes a `spider.WsHub` of a path no WebSocket route
+        /// serves, with the error of a module's or a
         /// feature's `boot()`, or with the system's error when the address
         /// cannot be bound (a port in use, a host that is not an IP address).
         pub fn listen(self: *Self, options: ListenOptions) !void {
@@ -2273,6 +2336,7 @@ pub fn Server(comptime T: type) type {
             if (env.get("SPIDER_CHECK") != null) return self.printCheck();
             if (env.get("SPIDER_MIGRATE") != null) return self.printMigrate();
             try self.checkRouteAccess();
+            try self.checkWsHubs();
             try self.requireReady();
             // Embedded templates are parsed once, here: a syntax error stops
             // the server now instead of answering 500 to a request later.

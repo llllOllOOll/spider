@@ -42,6 +42,12 @@ fn alive(c: *spider.Ctx) !spider.Response {
     return c.text("alive", .{});
 }
 
+/// An ordinary handler that tells the sockets of /open something.
+fn announce(c: *spider.Ctx, open: spider.WsHub("/open")) !spider.Response {
+    open.value.broadcast("news");
+    return c.text("sent", .{});
+}
+
 fn run() !void {
     var server = spider.app(.{});
     defer server.deinit();
@@ -50,6 +56,7 @@ fn run() !void {
         .wsWith("/members", chat, .{ .authenticated = true })
         .wsWith("/open", chat, .{ .public = true })
         .get("/alive", alive, .{ .public = true })
+        .post("/announce", announce, .{ .public = true })
         .listen(.{});
 }
 
@@ -277,6 +284,23 @@ test "websocket: wsWith says who may open the socket" {
     try std.testing.expect(std.mem.startsWith(u8, visitor.seen[0..visitor.len], "HTTP/1.1 101"));
     try visitor.sendText("hello");
     try visitor.expectText("hello");
+}
+
+test "websocket: an ordinary handler reaches a socket route's hub through spider.WsHub" {
+    const app = try spider.testing.start(run);
+
+    var visitor: Client = undefined;
+    try visitor.request(std.testing.io, app.port, "/open");
+    defer visitor.close();
+    try std.testing.expect(std.mem.startsWith(u8, visitor.seen[0..visitor.len], "HTTP/1.1 101"));
+    // An answer shows the connection is in the hub already.
+    try visitor.sendText("hello");
+    try visitor.expectText("hello");
+
+    var res = try app.postForm("/announce", .{ .x = "1" });
+    defer res.deinit();
+    try res.expectStatus(200);
+    try visitor.expectText("news");
 }
 
 test "websocket: a handler that returns an error closes the socket; no HTTP answer is written into it" {

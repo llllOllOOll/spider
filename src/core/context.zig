@@ -203,6 +203,15 @@ pub const Response = struct {
     raw: bool = false,
 };
 
+// internal: a WebSocket route's hub, found by the route's handler (the
+// request on that route) or by its path (spider.WsHub). Owned by the Server.
+pub const WsRouteHub = struct {
+    handler: *const fn (*Ctx) anyerror!Response,
+    path: []const u8,
+    hub: *Hub,
+    threaded: std.Io.Threaded,
+};
+
 /// The request, and what builds the response: every handler and middleware
 /// receives a `*Ctx`.
 ///
@@ -246,6 +255,7 @@ pub const Ctx = struct {
     _decorations: ?*const anyopaque = null,
     _last_template: ?[]const u8 = null,
     _ws_hub: ?*Hub = null,
+    _ws_route_hubs: []const WsRouteHub = &.{},
     _sse_hub: ?*Hub = null,
     /// Middleware chain position for THIS request (see app.zig runChain).
     /// Per-request, not threadlocal: under zio a middleware that does I/O
@@ -1218,9 +1228,20 @@ pub const Ctx = struct {
         return out;
     }
 
-    /// The hub of the WebSocket route this request is on. Only a request
-    /// to a WebSocket route (`Server.ws`) has one: called from any other
-    /// handler it panics.
+    // internal: the hub of the WebSocket route at `path`, for spider.WsHub
+    // (core/handler.zig). Null when no WebSocket route has that path.
+    pub fn hubOfWsRoute(self: *Ctx, path: []const u8) ?*Hub {
+        for (self._ws_route_hubs) |rh| {
+            if (std.mem.eql(u8, rh.path, path)) return rh.hub;
+        }
+        return null;
+    }
+
+    /// The hub of the WebSocket route this request is on, for a middleware
+    /// of that route. Only a request to a WebSocket route (`Server.ws`) has
+    /// one: called from any other handler it panics. An ordinary handler
+    /// takes a route's hub as a parameter instead, `spider.WsHub("/chat")`,
+    /// which `listen()` checks before the first request.
     pub fn wsHub(self: *Ctx) *Hub {
         return self._ws_hub orelse @panic("wsHub: no hub attached — use server.ws()");
     }

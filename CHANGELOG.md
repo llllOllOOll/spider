@@ -56,6 +56,10 @@ used.
 
 ### Fixed
 
+- **Two WebSocket routes that share a handler have a hub each.** A
+  connection was put in the hub of the first route registered with that
+  handler, so a broadcast on one route reached the sockets of the other.
+
 - **Templates read from disk are fast again in a Debug build.** Telling a
   script's `if (` from the template's (inside `onclick`, `hx-on`, `@event`,
   `x-...`) read the template from its start at every interpolation and
@@ -506,6 +510,14 @@ used.
   `spider.Template` is unchanged for templates an app makes itself.
 
 ### Added
+
+- **`spider.WsHub("/chat")`: an ordinary handler reaches a WebSocket
+  route's hub.** A handler takes it as a parameter and tells that route's
+  sockets something (`room.value.broadcast("news")`). `listen()` refuses to
+  start with `error.WsRouteMissing`, naming the route, while a handler
+  takes the hub of a path no `ws()` route serves, so no request finds it
+  missing. `c.wsHub()` stays, for a middleware of a WebSocket route; called
+  anywhere else it still panics.
 
 - **Listen on a Unix domain socket**: `listen(.{ .unix_path = path })`
   serves the app on a Unix socket instead of a TCP port, on both I/O

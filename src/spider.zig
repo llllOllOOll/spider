@@ -39,6 +39,8 @@ pub const Path = @import("core/extractors.zig").Path;
 pub const Form = @import("core/extractors.zig").Form;
 /// Handler parameter: the resource the route's spider.resourcePolicy loaded.
 pub const Loaded = @import("core/extractors.zig").Loaded;
+/// Handler parameter: the hub of a WebSocket route. `chat: spider.WsHub("/chat")`.
+pub const WsHub = @import("core/extractors.zig").WsHub;
 // internal: the old generic database handle; apps use `spider.pg` or `spider.sqlite`.
 pub const Database = @import("core/database.zig").Database;
 // internal: see Database.

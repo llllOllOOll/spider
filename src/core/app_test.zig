@@ -728,3 +728,64 @@ test "Config.static_dir sets the static root; null turns static files off; stati
     _ = b.staticDir("./pub");
     try std.testing.expectEqualStrings("./pub", b.static_config.dir);
 }
+
+fn tellRoom(c: *Ctx, room: extractors.WsHub("/room")) !Response {
+    room.value.broadcast("hi");
+    return c.text("sent", .{});
+}
+
+fn roomSocket(ws: *@import("../ws/ws.zig").Ws) !void {
+    while (try ws.next()) |_| {}
+}
+
+fn roomGroup() Group {
+    var g = Group.init("/g");
+    _ = g.post("/tell", tellRoom, .{});
+    return g;
+}
+
+test "wsHubPaths: the WebSocket routes whose hub a handler takes" {
+    const paths = comptime handler_mod.wsHubPaths(@TypeOf(tellRoom));
+    try std.testing.expectEqual(@as(usize, 1), paths.len);
+    try std.testing.expectEqualStrings("/room", paths[0]);
+    try std.testing.expectEqual(@as(usize, 0), (comptime handler_mod.wsHubPaths(@TypeOf(formOnly))).len);
+}
+
+test "spider.WsHub: listen() refuses to start without the WebSocket route" {
+    var s = Server(NoDeco).init();
+    defer s.deinit();
+    _ = s.post("/tell", tellRoom, .{});
+    try std.testing.expectError(error.WsRouteMissing, s.checkWsHubs());
+
+    // The same check in a group's route.
+    var s2 = Server(NoDeco).init();
+    defer s2.deinit();
+    _ = s2.mount(roomGroup());
+    try std.testing.expectError(error.WsRouteMissing, s2.checkWsHubs());
+}
+
+test "spider.WsHub: the route at that path gives its hub to the handler" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var s = Server(NoDeco).init();
+    defer s.deinit();
+    _ = s.post("/tell", tellRoom, .{}).ws("/room", roomSocket).ws("/other", roomSocket);
+    try s.checkWsHubs();
+
+    // dispatch() builds a Ctx without the server's hubs: the handler fails
+    // with an error (no panic).
+    const r = try dispatchErr(NoDeco, &s, .POST, "/tell", arena.allocator(), null);
+    try std.testing.expectEqual(error.WsRouteMissing, r.err);
+
+    const match = (try s.router.match(.POST, "/tell", arena.allocator())).?;
+    var ctx = Ctx{
+        .request = undefined,
+        .arena = arena.allocator(),
+        .params = match.params,
+        ._ws_route_hubs = s.ws_route_hubs.items,
+    };
+    try std.testing.expect(ctx.hubOfWsRoute("/room").? == s.ws_route_hubs.items[0].hub);
+    try std.testing.expect(ctx.hubOfWsRoute("/other").? == s.ws_route_hubs.items[1].hub);
+    const resp = try match.handler(&ctx);
+    try std.testing.expectEqualStrings("sent", resp.body.?);
+}

@@ -1,9 +1,10 @@
 //! Typed request extractors: an alternative to the classic `fn(*Ctx) !Response`
 //! handler signature. A handler may instead take `Path(T, "name")`, `Form(T)`
-//! and `Loaded(T)` parameters (in any order, mixed with `*Ctx`);
+//! `Loaded(T)` and `WsHub(path)` parameters (in any order, mixed with `*Ctx`);
 //! `buildAutoWrapper` in `core/handler.zig` fills them in before calling it.
 
 const std = @import("std");
+const Hub = @import("../ws/hub.zig").Hub;
 
 /// A handler parameter filled from a `:name` segment of the route, already
 /// converted: an integer type, an enum or `[]const u8`.
@@ -79,5 +80,29 @@ pub fn Loaded(comptime T: type) type {
         // internal: the type the extractor carries.
         pub const Inner = T;
         value: *T,
+    };
+}
+
+/// The hub of the WebSocket route at `path` (`server.ws` or `wsWith`), for
+/// an ordinary handler that tells that route's sockets something.
+///
+/// ```zig
+/// fn post(c: *spider.Ctx, chat: spider.WsHub("/chat")) !spider.Response {
+///     chat.value.broadcast("new message");
+///     return c.text("sent", .{});
+/// }
+/// ```
+///
+/// `listen()` refuses to start (`error.WsRouteMissing`, the route and the
+/// path in the log) while a handler takes the hub of a path that no
+/// WebSocket route serves, so a request never finds it missing. The
+/// socket handler itself sends through its `*spider.Ws`.
+pub fn WsHub(comptime path: []const u8) type {
+    return struct {
+        // internal: how the server tells the extractors apart.
+        pub const spider_kind = .ws_hub;
+        // internal: the WebSocket route whose hub this is.
+        pub const ws_path = path;
+        value: *Hub,
     };
 }

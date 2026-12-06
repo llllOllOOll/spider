@@ -1,5 +1,5 @@
 //! Internal: turning handler functions into the router's `Handler`: typed
-//! extractors (spider.Path / spider.Form / spider.Loaded) and plain
+//! extractors (spider.Path / spider.Form / spider.Loaded / spider.WsHub) and plain
 //! `fn (*Ctx) !Response`. Shared by Server (core/app.zig) and Group
 //! (routing/group.zig).
 
@@ -93,13 +93,21 @@ pub fn buildAutoWrapper(comptime handler: anytype) Handler {
                             ctx.setErrorDetail("no " ++ @typeName(PT.Inner) ++ " loaded: the route needs .policy = spider.resourcePolicy(name, " ++ @typeName(PT.Inner) ++ ", ...)");
                             return error.ResourceNotLoaded;
                         } };
+                    } else if (PT.spider_kind == .ws_hub) {
+                        // listen() refuses to start without the route
+                        // (wsHubPaths): missing here only for a server that
+                        // never called listen(), as in a unit test.
+                        args[i] = .{ .value = ctx.hubOfWsRoute(PT.ws_path) orelse {
+                            ctx.setErrorDetail("no WebSocket route at " ++ PT.ws_path);
+                            return error.WsRouteMissing;
+                        } };
                     } else {
                         @compileError("unsupported spider extractor kind on " ++ @typeName(PT));
                     }
                 } else {
                     @compileError(
                         "buildAutoWrapper only supports *Ctx and extractor params " ++
-                            "(spider.Path(...), spider.Form(...), spider.Loaded(...)); handler parameter `" ++
+                            "(spider.Path(...), spider.Form(...), spider.Loaded(...), spider.WsHub(...)); handler parameter `" ++
                             @typeName(PT) ++ "` is neither. For loose-type decoration " ++
                             "parameters, use the classic fn(*Ctx, T) !Response signature instead.",
                     );
@@ -110,6 +118,21 @@ pub fn buildAutoWrapper(comptime handler: anytype) Handler {
         }
     };
     return W.call;
+}
+
+// internal: the WebSocket routes whose hub a handler takes through
+// spider.WsHub, in parameter order; empty for a ready Handler. listen()
+// refuses to start when one of them has no WebSocket route.
+pub fn wsHubPaths(comptime H: type) []const []const u8 {
+    comptime {
+        if (H == Handler or @typeInfo(H) != .@"fn") return &.{};
+        var paths: []const []const u8 = &.{};
+        for (@typeInfo(H).@"fn".param_types) |maybe_pt| {
+            const PT = maybe_pt orelse continue;
+            if (PT != *Ctx and isExtractor(PT) and PT.spider_kind == .ws_hub) paths = paths ++ .{PT.ws_path};
+        }
+        return paths;
+    }
 }
 
 // internal: the `:names` a handler reads through spider.Path, in parameter

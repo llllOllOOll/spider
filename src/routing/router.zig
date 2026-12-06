@@ -29,6 +29,10 @@ pub const Route = struct {
     /// strings, known at compile time). Router.addRoute refuses the route
     /// when its path does not capture one of them.
     reads_params: []const []const u8 = &.{},
+    /// The WebSocket routes whose hub the handler takes through
+    /// `spider.WsHub` (static paths, known at compile time). `listen()`
+    /// refuses to start when no WebSocket route has one of them.
+    reads_hubs: []const []const u8 = &.{},
 };
 
 /// What a route declares about itself, from its config
