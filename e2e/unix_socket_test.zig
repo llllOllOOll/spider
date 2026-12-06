@@ -28,7 +28,11 @@ fn run() void {
 /// left by a process that died must not keep the server from starting.
 fn start(io: std.Io) !void {
     if (socket_path.len > 0) return;
-    socket_path = try std.fmt.bufPrint(&path_buf, "/tmp/spider-e2e-{d}.sock", .{std.c.getpid()});
+    // A fresh directory under .zig-cache/tmp (there is no /tmp on Windows).
+    // The server runs until the test process ends and never removes its
+    // file, so it is left there, with the cache's other leftovers.
+    const dir = std.testing.tmpDir(.{});
+    socket_path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/app.sock", .{dir.sub_path});
     const address = try std.Io.net.UnixAddress.init(socket_path);
     var stale = try address.listen(io, .{});
     stale.deinit(io); // closes the socket and leaves its file, as a crash does
@@ -76,4 +80,17 @@ test "listen on a unix socket: a POST body reaches the handler" {
     const res = try exchange(io, "POST /echo HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 5\r\n\r\nabcde", &out);
     try std.testing.expect(std.mem.startsWith(u8, res, "HTTP/1.1 200"));
     try std.testing.expect(std.mem.endsWith(u8, res, "\r\n\r\nabcde"));
+}
+
+test "listen on a unix socket: a socket a running server listens on is not taken" {
+    const io = std.testing.io;
+    try start(io);
+    var other = spider.appWithConfig(.{ .views_dir = null });
+    defer other.deinit();
+    _ = other.get("/hello", hello, .{});
+    try std.testing.expectError(error.AddressInUse, other.listen(.{ .unix_path = socket_path }));
+    // The running server still answers.
+    var buf: [1024]u8 = undefined;
+    const response = try exchange(io, "GET /hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, response, "hello over a unix socket") != null);
 }

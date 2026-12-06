@@ -818,8 +818,9 @@ fn handleConnection(ctx: ConnCtx) error{Canceled}!void {
 /// `.unix_path` listens on a Unix domain socket at that path instead of a
 /// TCP port (port and host are then not used): for a reverse proxy on the
 /// same machine, or a program that talks to the app without opening a
-/// port. A socket file left there by a process that ended is replaced; any
-/// other file at the path makes `listen()` fail with `error.AddressInUse`.
+/// port. A socket file left there by a process that ended is replaced; a
+/// socket a running server listens on, or a file of another kind, makes
+/// `listen()` fail with `error.AddressInUse`.
 /// The file is removed when `listen()` returns. Who may connect is decided
 /// by the permissions of the directory that holds it.
 pub const ListenOptions = struct {
@@ -836,12 +837,32 @@ fn openListener(io: Io, options: ListenOptions, host: []const u8, port: u16) !Io
         return address.listen(io, .{ .reuse_address = true });
     };
     const address = try Io.net.UnixAddress.init(path);
-    // A socket a dead process left behind would make the bind fail; a file
-    // of any other kind is not ours to delete.
-    if (Io.Dir.cwd().statFile(io, path, .{})) |stat| {
-        if (stat.kind == .unix_domain_socket) try Io.Dir.cwd().deleteFile(io, path);
+    return address.listen(io, .{}) catch |err| {
+        if (err != error.AddressInUse or !staleSocket(io, address, path)) return err;
+        try Io.Dir.cwd().deleteFile(io, path);
+        return address.listen(io, .{});
+    };
+}
+
+/// Whether `path` holds the socket file of a server that is gone: nobody
+/// answers on it, and it is a socket (a file of any other kind is not ours
+/// to delete). On Windows the socket's file is a reparse point that does
+/// not stat as a socket: without following links it reads as kind
+/// `.unknown` (std's threaded I/O) or `.sym_link` (zio), and following
+/// them it does not read at all. Deleting a link never deletes its target.
+fn staleSocket(io: Io, address: Io.net.UnixAddress, path: []const u8) bool {
+    if (address.connect(io)) |stream| {
+        stream.close(io);
+        return false; // a running server
     } else |_| {}
-    return address.listen(io, .{});
+    const windows = builtin.os.tag == .windows;
+    const stat = Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch |err|
+        return windows and err != error.FileNotFound;
+    return switch (stat.kind) {
+        .unix_domain_socket => true,
+        .unknown, .sym_link => windows,
+        else => false,
+    };
 }
 
 fn logListening(options: ListenOptions, host: []const u8, port: u16, backend: []const u8) void {
