@@ -1,28 +1,11 @@
 const std = @import("std");
 const fs_utils = @import("fs_utils.zig");
 
-/// Asks GitHub for the latest release and saves that tag as the project's
-/// Spider dependency. Releases only: never the tip of main.
-pub const fetch_latest =
-    \\tag=$(curl -fsSL https://api.github.com/repos/llllOllOOll/spider/releases/latest \
-    \\  | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
-    \\if [ -z "$tag" ]; then
-    \\  echo "error: could not find the latest Spider release (is github.com reachable?)" >&2
-    \\  exit 1
-    \\fi
-    \\echo "Latest release: $tag"
-    \\zig fetch --save=spider "git+https://github.com/llllOllOOll/spider?ref=$tag"
-;
-
-test "update fetches a release tag, never a branch" {
-    try std.testing.expect(std.mem.indexOf(u8, fetch_latest, "releases/latest") != null);
-    try std.testing.expect(std.mem.indexOf(u8, fetch_latest, "?ref=$tag") != null);
-    try std.testing.expect(std.mem.indexOf(u8, fetch_latest, "#main") == null);
-}
-
 const project_version = @import("project_version.zig");
+const downloader = @import("downloader.zig");
 
 const repo = "https://github.com/llllOllOOll/spider";
+const latest_release_api = "https://api.github.com/repos/llllOllOOll/spider/releases/latest";
 
 /// Where `spider update` (and `spider self-update`) go.
 pub const Target = union(enum) {
@@ -124,7 +107,12 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, args: []const []const u8) !
     switch (target) {
         .latest => {
             std.debug.print("Updating the spider dependency to the latest release...\n", .{});
-            try runShell(io, root_dir, fetch_latest);
+            const tag = try findLatestRelease(io, allocator);
+            defer allocator.free(tag);
+            std.debug.print("Latest release: {s}\n", .{tag});
+            const url = try std.fmt.allocPrint(allocator, "git+{s}?ref={s}", .{ repo, tag });
+            defer allocator.free(url);
+            try fetch(io, allocator, root_dir, url);
         },
         .canary => {
             std.debug.print("Updating the spider dependency to the develop branch (development)...\n", .{});
@@ -189,12 +177,33 @@ fn fetch(io: std.Io, allocator: std.mem.Allocator, root_dir: std.Io.Dir, url: []
     try wait(io, &child);
 }
 
-fn runShell(io: std.Io, root_dir: std.Io.Dir, script: []const u8) !void {
-    var child = try std.process.spawn(io, .{
-        .argv = &.{ "sh", "-c", script },
-        .cwd = .{ .dir = root_dir },
-    });
-    try wait(io, &child);
+/// The tag of Spider's latest release, asked of GitHub over HTTPS (no
+/// shell, no curl: the same on every system). Releases only, never a branch.
+fn findLatestRelease(io: std.Io, allocator: std.mem.Allocator) ![]u8 {
+    const body = downloader.fetch(io, allocator, latest_release_api) catch |err| {
+        std.debug.print("error: could not find the latest Spider release ({s}; is github.com reachable?)\n", .{@errorName(err)});
+        return error.NoLatestRelease;
+    };
+    defer allocator.free(body);
+    const tag = latestReleaseTag(body) orelse {
+        std.debug.print("error: GitHub's answer names no Spider release\n", .{});
+        return error.NoLatestRelease;
+    };
+    return allocator.dupe(u8, tag);
+}
+
+/// The `tag_name` of a GitHub release (its JSON), when it is a version
+/// tag `vX.Y.Z`; null for anything else.
+pub fn latestReleaseTag(json: []const u8) ?[]const u8 {
+    const key = "\"tag_name\"";
+    const at = std.mem.indexOf(u8, json, key) orelse return null;
+    var i = at + key.len;
+    while (i < json.len and (json[i] == ' ' or json[i] == ':')) i += 1;
+    if (i >= json.len or json[i] != '"') return null;
+    const end = std.mem.indexOfScalarPos(u8, json, i + 1, '"') orelse return null;
+    const tag = json[i + 1 .. end];
+    if (tag.len < 2 or tag[0] != 'v' or !isVersion(tag[1..])) return null;
+    return tag;
 }
 
 fn wait(io: std.Io, child: *std.process.Child) !void {
@@ -212,6 +221,14 @@ fn wait(io: std.Io, child: *std.process.Child) !void {
 }
 
 const t = std.testing;
+
+test "latestReleaseTag reads the tag of GitHub's latest release, a version only" {
+    try t.expectEqualStrings("v0.14.0", latestReleaseTag("{\"url\":\"x\",\"tag_name\":\"v0.14.0\",\"draft\":false}").?);
+    try t.expect(latestReleaseTag("{\"tag_name\":\"main\"}") == null);
+    try t.expect(latestReleaseTag("{\"tag_name\":\"v1.2.3; rm -rf /\"}") == null);
+    try t.expect(latestReleaseTag("{\"message\":\"Not Found\"}") == null);
+    try t.expect(latestReleaseTag("<html>") == null);
+}
 
 test "parseTarget: version, channels, mistakes" {
     try t.expect(try parseTarget(&.{}) == .latest);

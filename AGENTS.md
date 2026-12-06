@@ -180,8 +180,9 @@ src/internal/         config (spider.Config), env (.env loading), logfmt
 src/cli/              `spider` CLI; src/cli/templates/*.template = files it generates
                       update.zig / self_update.zig = `spider update` / `self-update`;
                       project_version.zig = the warning when a project's Spider is
-                      not the CLI's; main.zig hands a project to the CLI of its
-                      release (~/.cache/spider/cli/X.Y.Z; SPIDER_DISPATCH=0 off);
+                      not the CLI's; release_cli.zig hands a project to the CLI of its
+                      release (~/.cache/spider/cli/X.Y.Z, %LOCALAPPDATA% on
+                      Windows; SPIDER_DISPATCH=0 off);
                       checksums.zig = SHA-256 of what `spider install` downloads
                       feature.zig = `spider g feature`; names.zig = what it calls
                       things; feature_access.zig = its access

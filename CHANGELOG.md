@@ -56,6 +56,10 @@ used.
 
 ### Fixed
 
+- **`spider update` works on Windows.** It asked GitHub for the latest
+  release through `sh` and `curl`, which a Windows machine without Git Bash
+  does not have; it now asks over HTTPS itself, the same on every system.
+
 - **Two WebSocket routes that share a handler have a hub each.** A
   connection was put in the hub of the first route registered with that
   handler, so a broadcast on one route reached the sockets of the other.
@@ -646,7 +650,8 @@ used.
 - **Each project runs the CLI of its own Spider release.** In a project
   pinned to another release (`?ref=vX.Y.Z`), `spider` installs that
   release's CLI once into `~/.cache/spider/cli/X.Y.Z` (or
-  `$XDG_CACHE_HOME/spider/cli/X.Y.Z`) and runs it with the same arguments,
+  `$XDG_CACHE_HOME/spider/cli/X.Y.Z`; on Windows
+  `%LOCALAPPDATA%\spider\cli\X.Y.Z`, never added to PATH) and runs it with the same arguments,
   so projects on different versions live side by side on one machine and
   nobody has to move. A project on a branch, a commit or a local path keeps
   the installed CLI (with the warning above); so does `SPIDER_DISPATCH=0`.

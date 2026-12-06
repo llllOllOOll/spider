@@ -1567,7 +1567,8 @@ self-update 0.12.1` that release, `spider self-update --canary` a build of
 `spider` installs that release's CLI once into `~/.cache/spider/cli/X.Y.Z`
 and runs it, so the code it writes always fits the project; on a branch, a
 commit or a local path it warns instead. `SPIDER_DISPATCH=0` turns that
-off. On Windows it always warns. `spider new` starts a project on the CLI's own release (on `develop`
+off. On Windows the release's CLI goes into
+`%LOCALAPPDATA%\spider\cli\X.Y.Z` and is never added to PATH. `spider new` starts a project on the CLI's own release (on `develop`
 for a `-dev` CLI).
 
 | Spider | Zig |

@@ -11,10 +11,12 @@
 #              build the CLI from the develop branch (needs git and zig).
 # -InstallDir  where spider.exe goes (default: %LOCALAPPDATA%\Programs\spider);
 #              it is added to the user's PATH.
+# -NoPath      leave PATH as it is (the CLI keeps a project's release this way).
 
 param(
     [string]$Version = "latest",
-    [string]$InstallDir = ""
+    [string]$InstallDir = "",
+    [switch]$NoPath
 )
 
 $ErrorActionPreference = "Stop"
@@ -45,7 +47,7 @@ function Main {
     } finally {
         Remove-Item -Recurse -Force $temp -ErrorAction SilentlyContinue
     }
-    Add-ToPath
+    if (-not $NoPath) { Add-ToPath }
     Info "Installation complete! Run 'spider help' to get started."
 }
 
