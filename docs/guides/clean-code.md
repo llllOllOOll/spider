@@ -5,6 +5,12 @@ the next change has an obvious place. These are conventions, not limits of the
 framework: the ones `spider check` verifies are named, the others are for
 people and coding agents.
 
+They are mandatory for every change, by people and coding agents alike.
+Use what Spider already gives (a module, an extractor, a component, a
+check, a CLI command) before writing your own. A change is done when `zig
+build test` and `spider check` pass; a rule that seems wrong for the case
+is asked about, never skipped.
+
 ## Where things go
 
 | What | Where |
@@ -154,6 +160,15 @@ pub fn find(arena: Allocator, id: i64) !?Product {
   `aria-label`), its data, htmx, Alpine.
 - One form for creating and editing.
 - JavaScript of one expression stays in the HTML; more goes to `public/js`.
+- **Live data is pushed, never polled.** What changes while a page is open
+  (a dashboard, a list, a counter, a status) comes from the server over SSE,
+  once, when it changes: an `sseWith` route, `hub.emitHtmlTo(channel, "",
+  html)` where the data changes, and the page listening (`hx-sse:connect`
+  with htmx 4, `sse-connect` + `sse-swap` with htmx 2, or `EventSource`). No
+  `hx-trigger="every ..."`, no `setInterval` that fetches, no reload on a
+  timer (`spider check`: `polling`). Data from elsewhere (another machine, a
+  sensor, an API) is read by the server, in a job (`spider.every`) or from
+  the source's own stream, and pushed to the pages.
 - `ui-*` classes and Tailwind utilities; no class of the UI kit, no `style=`,
   no pasted `<svg>` (`spider check`).
 - Colors by their names in the theme (`bg-base-200`, `text-primary`), never a

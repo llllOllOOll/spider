@@ -30,6 +30,9 @@
 //!   inline-svg             <svg> pasted in a template instead of an icon class
 //!                          (fine: <svg data-graphic> for a chart, illustration, logo)
 //!   routes-test            a feature with routes.zig but no routes_test.zig
+//!   polling                a page that asks the server for new data on a timer
+//!                          (hx-trigger="every ...", a setInterval that makes a
+//!                          request) instead of listening to an SSE stream
 
 const std = @import("std");
 const slashPath = @import("internal/paths.zig").slashPath;
@@ -143,11 +146,30 @@ pub fn check(io: std.Io, arena: std.mem.Allocator, root: std.Io.Dir, report: *Re
         } else if (std.mem.endsWith(u8, path, ".html")) {
             try checkTemplate(report, path, text, styles, has_ui_layer);
             try templates.append(arena, .{ .path = path, .text = text });
+        } else if (std.mem.endsWith(u8, path, ".js")) {
+            try checkPolling(report, path, text);
         }
     }
     try checkComponentProps(report, templates.items);
+    try checkScripts(io, arena, root, report);
     try checkTheme(report, readOrEmpty(io, arena, root, "src/theme.css"));
     try checkFeatures(io, arena, root, report);
+}
+
+/// The `polling` rule for the app's own scripts under public/js (the
+/// `.min.js` files there are libraries, left alone).
+fn checkScripts(io: std.Io, arena: std.mem.Allocator, root: std.Io.Dir, report: *Report) !void {
+    var js = root.openDir(io, "public/js", .{ .iterate = true }) catch return;
+    defer js.close(io);
+    var walker = try js.walk(arena);
+    defer walker.deinit();
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".js") or std.mem.endsWith(u8, entry.path, ".min.js")) continue;
+        var rel_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = try std.fmt.allocPrint(arena, "public/js/{s}", .{slashPath(entry.path, std.fs.path.sep, &rel_buf)});
+        const text = js.readFileAlloc(io, entry.path, arena, .limited(8 * 1024 * 1024)) catch continue;
+        try checkPolling(report, path, text);
+    }
 }
 
 /// The `theme-contrast` rule: a text color of src/theme.css that is hard to
@@ -556,6 +578,7 @@ pub fn checkTemplate(report: *Report, path: []const u8, text: []const u8, styles
         }
     }
     try checkInlineSvg(report, path, text);
+    try checkPolling(report, path, text);
 }
 
 /// Whether the attribute at `at` is in the tag of a component call.
@@ -573,6 +596,31 @@ fn checkInlineSvg(report: *Report, path: []const u8, text: []const u8) !void {
         const tag_end = std.mem.indexOfScalarPos(u8, text, from, '>') orelse text.len;
         if (std.mem.indexOf(u8, text[from..tag_end], "data-graphic") != null) continue;
         try report.add(.warn, path, lineOf(text, at), "inline-svg", "SVG markup pasted in the template", .{}, "use an icon class (<span class=\"hero-NAME size-5\"></span>); for a chart, an illustration or a logo, mark it: <svg data-graphic ...>");
+    }
+}
+
+/// The `polling` rule, for a template or a script: the page asks the server
+/// for new data on a timer (`hx-trigger="every 2s"`, a `setInterval` that
+/// makes a request) instead of the server pushing each change once, when it
+/// happens, over SSE. A timer that makes no request (a clock) is fine.
+fn checkPolling(report: *Report, path: []const u8, text: []const u8) !void {
+    const fix = "push the changes over SSE: an sseWith route the server emits to (hub.emitHtmlTo), and the page listens (hx-sse:connect, or EventSource in a script)";
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, text, from, "hx-trigger=\"")) |at| {
+        from = at + "hx-trigger=\"".len;
+        const end = std.mem.indexOfScalarPos(u8, text, from, '"') orelse text.len;
+        if (std.mem.indexOf(u8, text[from..end], "every ") == null) continue;
+        try report.add(.warn, path, lineOf(text, at), "polling", "`hx-trigger=\"{s}\"` asks the server for new data on a timer", .{text[from..end]}, fix);
+    }
+    from = 0;
+    while (std.mem.indexOfPos(u8, text, from, "setInterval(")) |at| {
+        from = at + "setInterval(".len;
+        const call = callText(text, from - 1);
+        for ([_][]const u8{ "fetch(", "htmx.ajax(", "XMLHttpRequest", "location.reload(" }) |request| {
+            if (std.mem.indexOf(u8, call, request) == null) continue;
+            try report.add(.warn, path, lineOf(text, at), "polling", "a setInterval that calls {s} asks the server for new data on a timer", .{request}, fix);
+            break;
+        }
     }
 }
 
@@ -687,6 +735,36 @@ test "checkTemplate: a style from the data or the safe area, and a marked graphi
     try t.expectEqual(@as(usize, 9), r.issues.items[1].line);
 }
 
+test "checkPolling: a page that asks the server again and again is reported" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var r = testReport(&arena);
+    try checkPolling(&r, "src/x.html",
+        \\<div hx-get="/stats" hx-trigger="every 2s">x</div>
+        \\<div hx-get="/stats" hx-trigger="load, every 5s"></div>
+        \\<div hx-get="/stats" hx-trigger="load"></div>
+        \\<div hx-sse:connect="/stats/stream"></div>
+    );
+    try t.expectEqual(@as(usize, 2), r.issues.items.len);
+    try t.expectEqualStrings("polling", r.issues.items[0].rule);
+    try t.expectEqual(@as(usize, 1), r.issues.items[0].line);
+    try t.expectEqual(@as(usize, 2), r.issues.items[1].line);
+
+    var js = testReport(&arena);
+    try checkPolling(&js, "src/x.js",
+        \\const clock = () => {};
+        \\setInterval(clock, 1000);
+        \\setInterval(() => fetch("/stats").then(show), 2000);
+    );
+    try t.expectEqual(@as(usize, 1), js.issues.items.len);
+    try t.expectEqual(@as(usize, 3), js.issues.items[0].line);
+
+    // A timer with no request (a clock) is fine.
+    var clock = testReport(&arena);
+    try checkPolling(&clock, "src/x.js", "setInterval(tick, 1000);");
+    try t.expectEqual(@as(usize, 0), clock.issues.items.len);
+}
+
 test "checkTemplate: kit classes, inactive icon sets, inline style and svg" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
@@ -776,6 +854,29 @@ test "check: a whole tree (feature not registered, missing routes_test, auth)" {
     try t.expectEqual(@as(usize, 3), r.issues.items.len);
     try t.expectEqual(@as(usize, 2), r.count(.err)); // tags not registered; posts route without access
     try t.expectEqual(@as(usize, 1), r.count(.warn)); // posts has no routes_test.zig
+}
+
+test "check: polling in the app's scripts is reported, a library's is not" {
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const files = [_][2][]const u8{
+        .{ "src/main.zig", "" },
+        .{ "src/features/mod.zig", "" },
+        .{ "public/js/stats.js", "setInterval(() => fetch(\"/stats\"), 2000);\n" },
+        .{ "public/js/vendor/htmx.min.js", "setInterval(function(){fetch(u)},1e3);\n" },
+    };
+    for (files) |f| {
+        if (std.fs.path.dirname(f[0])) |d| try tmp.dir.createDirPath(io, d);
+        try tmp.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
+    }
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var r = testReport(&arena);
+    try check(io, arena.allocator(), tmp.dir, &r);
+    try t.expectEqual(@as(usize, 1), r.issues.items.len);
+    try t.expectEqualStrings("polling", r.issues.items[0].rule);
+    try t.expectEqualStrings("public/js/stats.js", r.issues.items[0].path);
 }
 
 test "checkTemplate: template-syntax — a template that does not parse, with the line and the form that works" {

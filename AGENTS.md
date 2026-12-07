@@ -59,6 +59,11 @@ other).
 
 ## Rules
 
+- **These rules are mandatory, for every agent and every change.** Read this
+  file, `llms.txt` and `docs/guides/clean-code.md` before writing code and
+  follow them; use what Spider already has before adding something new. A
+  change is done when its tests (the table above) pass. A rule that seems
+  wrong for the case is asked about, never skipped.
 - **Everything in this repository is 100% English**, whatever language the
   conversation is in: source, comments, log lines, error messages, test
   names, identifiers, sample data (people, files, addresses, cell texts),
@@ -88,6 +93,10 @@ other).
   file that says neither (`src/doc_check.zig`; the CLI and the tests are
   not checked). Every sentence of a `///` is something the code does:
   check signatures and error names, and take examples from the tests.
+- **Live data is pushed, never polled.** What the CLI generates, the demos
+  and the docs show data that changes while a page is open over SSE, never
+  with `hx-trigger="every ..."`, a `setInterval` that fetches or a reload on
+  a timer; `spider check` warns about it in apps (`polling`).
 - **Code is clean, and apps are guided to be.** `docs/guides/clean-code.md`
   says how a Spider app is written. The same holds for new code here: one
   subject per file, what matters first and then what it calls, functions that

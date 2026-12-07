@@ -9,6 +9,13 @@
 - Spider's own guide: `zig-pkg/spider-*/AGENTS.md`.
 - Spider's README is partly stale; when it disagrees with `llms.txt`, trust `llms.txt`.
 
+**These rules are mandatory, for every agent and every change.** Before
+writing code, read `llms.txt` and the clean-code guide; follow them and this
+file in everything you write. Use what Spider already gives (a module, an
+extractor, a component, a check, a CLI command) before writing your own.
+A change is done when `zig build test` and `spider check` pass. A rule that
+seems wrong for the case at hand is asked about, never skipped.
+
 ## Commands
 
 | What | Command |
@@ -76,6 +83,15 @@ bring it to them.
 - A missing record is `error.NotFound`. A refused form answers 422 with what
   was typed and one message per field.
 - `src/main.zig` only puts the app together, top to bottom.
+- Data that changes while a page is open (a dashboard, a list, a counter, a
+  status) is pushed by the server over SSE, never polled: no
+  `hx-trigger="every ..."`, no `setInterval` that fetches, no reload on a
+  timer. An `sseWith` route; the server emits when the data changes
+  (`hub.emitHtmlTo(channel, "", html)`); the page listens (`hx-sse:connect`
+  with htmx 4, `sse-connect` + `sse-swap` with htmx 2, or `EventSource`).
+  When the data comes from elsewhere (another machine, a sensor, an API),
+  the server reads it (a job, `spider.every`, or the source's own stream)
+  and pushes it to the pages.
 - Tests live next to what they test and are named by what is true
   (`test "a name with only spaces is refused"`); a fix starts with a failing
   test.
@@ -88,7 +104,7 @@ prints the same report plus warnings. Each problem comes with its file, line
 and fix: a route outside a feature's `routes.zig`, a UI kit class instead of
 `ui-*`, an icon from a set that isn't loaded, a feature missing from
 `src/features/mod.zig`, a route without declared access once the app has
-auth. Fix the code, not the check — and don't delete that test.
+auth, a page that polls the server (`polling`). Fix the code, not the check — and don't delete that test.
 
 ## Routes and access
 
