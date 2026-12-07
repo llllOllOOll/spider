@@ -293,6 +293,7 @@ pub fn deinitWsHub(allocator: std.mem.Allocator) void {
 // analysis of it, including its test blocks.
 test {
     _ = @import("version.zig");
+    _ = @import("static_index.zig");
     _ = @import("internal/semver.zig");
     _ = @import("core/migration.zig");
     _ = @import("core/module.zig");

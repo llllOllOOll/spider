@@ -141,6 +141,35 @@ pub fn addTemplates(b: *std.Build, spider_dep: *std.Build.Dependency, dir: []con
     }));
 }
 
+/// The app's static files (every file under `dir`, relative to the build
+/// root, e.g. `"public"`) embedded in the binary, so that a release build
+/// is all a deploy, or a desktop app, needs: no `public/` beside it. They
+/// follow the build option `templates`: read from disk in a Debug build
+/// (a CSS edit shows on the next request), embedded in a release build.
+/// They are served for the `static_dir` that names the same directory
+/// (`./public` and `public` are the same); another directory (`staticAt`)
+/// is still read from disk. The list is made when the app builds; when a
+/// step of the build writes into `dir` (a compiled stylesheet), make the
+/// returned step wait for it.
+///
+///     // an app's build.zig
+///     const spider_build = @import("spider");
+///     spider_build.addStatic(b, spider_dep, "public").dependOn(&tailwind.step);
+pub fn addStatic(b: *std.Build, spider_dep: *std.Build.Dependency, dir: []const u8) *std.Build.Step {
+    const gen = b.addRunArtifact(spider_dep.artifact("spider-static-index"));
+    gen.has_side_effects = true;
+    gen.addDirectoryArg(b.path(dir));
+    const index = gen.addOutputFileArg("embedded_static.zig");
+    gen.addArg(dir);
+
+    const files = b.addWriteFiles();
+    _ = files.addCopyDirectory(b.path(dir), "", .{});
+    files.step.dependOn(&gen.step);
+    const root_file = files.addCopyFile(index, "embedded_static.zig");
+    spider_dep.module("spider").addImport("spider_static", b.createModule(.{ .root_source_file = root_file }));
+    return &gen.step;
+}
+
 /// The app's own migrations, embedded in the binary: a module whose `all`
 /// is a `[]const spider.Migration` with every `*.sql` file directly in `dir`
 /// (relative to the build root), sorted by name, each named after its file
@@ -460,6 +489,14 @@ pub fn build(b: *std.Build) void {
         \\
     );
     mod.addImport("spider_templates", b.createModule(.{ .root_source_file = default_templates_file }));
+    // Default spider_static for apps that do not call addStatic(): their
+    // static files are always read from disk.
+    const default_static_file = default_templates.add("spider_static.zig",
+        \\// No static files embedded: the app's build.zig did not call
+        \\// spider.addStatic (see build.zig in Spider).
+        \\
+    );
+    mod.addImport("spider_static", b.createModule(.{ .root_source_file = default_static_file }));
 
     // spider CLI — `spider new <app_name>`
     const cli_exe = b.addExecutable(.{
@@ -492,6 +529,16 @@ pub fn build(b: *std.Build) void {
         }),
     });
     b.installArtifact(gen_exe);
+
+    // spider-static-index — build tool behind addStatic().
+    const static_index_tool = b.addExecutable(.{
+        .name = "spider-static-index",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/static_index_tool.zig"),
+            .target = b.graph.host,
+        }),
+    });
+    b.installArtifact(static_index_tool); // apps: spider_dep.artifact("spider-static-index")
 
     // spider-dev-notify — build tool behind devStep(), for `spider dev`.
     const dev_notify_tool = b.addExecutable(.{

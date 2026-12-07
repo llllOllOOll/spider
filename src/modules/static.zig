@@ -5,6 +5,21 @@
 const std = @import("std");
 const Response = @import("../core/context.zig").Response;
 
+// The app's static files embedded by `spider.addStatic` (build.zig), used
+// when this build does not read from disk (the build option `templates`:
+// a release build by default). In a Debug build the module is never
+// referenced, so the compiler embeds nothing and a CSS edit changes no
+// binary.
+const from_disk = @import("spider_build_options").templates_from_disk;
+const app_static = @import("spider_static");
+const has_embedded = !from_disk and @hasDecl(app_static, "files");
+
+// internal: the embedded files of one directory, by their path in it.
+pub const EmbeddedMap = std.StaticStringMap([]const u8);
+
+const embedded: EmbeddedMap = if (has_embedded) .initComptime(app_static.files) else .initComptime(.{});
+const embedded_dir: []const u8 = if (has_embedded) app_static.dir else "";
+
 /// Where static files are read from and under which URL path they are
 /// served. Apps set it through `Config.static_dir`, `Server.staticDir(dir)`
 /// or `Server.staticAt(dir, prefix)`.
@@ -259,6 +274,11 @@ fn serveFile(
     relative_path: []const u8,
     max_file_bytes: usize,
 ) !?Response {
+    if (embeddedFile(&embedded, embedded_dir, dir, relative_path)) |content| {
+        if (content.len > max_file_bytes) return error.StaticFileTooLarge;
+        const name = if (relative_path.len == 0) "index.html" else relative_path;
+        return Response{ .status = .ok, .body = content, .content_type = contentType(name), .headers = &.{} };
+    }
     const file_path = if (relative_path.len == 0)
         try std.fmt.allocPrint(arena, "{s}/index.html", .{dir})
     else
@@ -285,6 +305,21 @@ fn serveFile(
         .content_type = contentType(file_path),
         .headers = &.{},
     };
+}
+
+/// The embedded file at `relative_path` (`index.html` for the empty path)
+/// when `dir` is the directory `map` was made from (`./public`, `public/`
+/// and `public` are the same); null otherwise, and the disk is read.
+fn embeddedFile(map: *const EmbeddedMap, map_dir: []const u8, dir: []const u8, relative_path: []const u8) ?[]const u8 {
+    if (map_dir.len == 0 or !std.mem.eql(u8, plainDir(map_dir), plainDir(dir))) return null;
+    return map.get(if (relative_path.len == 0) "index.html" else relative_path);
+}
+
+/// `dir` without a leading `./` or a trailing `/`.
+fn plainDir(dir: []const u8) []const u8 {
+    var d = dir;
+    if (std.mem.startsWith(u8, d, "./")) d = d[2..];
+    return std.mem.trimEnd(u8, d, "/");
 }
 
 test "contentType: web app manifest" {
@@ -441,4 +476,16 @@ test "acceptsGzip: the Accept-Encoding header, q=0 refuses" {
     try std.testing.expect(!acceptsGzip("br, deflate"));
     try std.testing.expect(!acceptsGzip("gzip;q=0"));
     try std.testing.expect(!acceptsGzip(""));
+}
+
+test "embedded: a file of the embedded directory is answered from memory; another directory or name is not" {
+    const map: EmbeddedMap = .initComptime(.{
+        .{ "css/app.css", "body{}" },
+        .{ "index.html", "<p>home</p>" },
+    });
+    try std.testing.expectEqualStrings("body{}", embeddedFile(&map, "public", "./public", "css/app.css").?);
+    try std.testing.expectEqualStrings("body{}", embeddedFile(&map, "public", "public/", "css/app.css").?);
+    try std.testing.expectEqualStrings("<p>home</p>", embeddedFile(&map, "public", "public", "").?);
+    try std.testing.expectEqual(@as(?[]const u8, null), embeddedFile(&map, "public", "public", "css/other.css"));
+    try std.testing.expectEqual(@as(?[]const u8, null), embeddedFile(&map, "public", "./assets", "css/app.css"));
 }
