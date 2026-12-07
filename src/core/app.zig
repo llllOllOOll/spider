@@ -843,7 +843,10 @@ fn handleConnection(ctx: ConnCtx) error{Canceled}!void {
 /// socket a running server listens on, or a file of another kind, makes
 /// `listen()` fail with `error.AddressInUse`.
 /// The file is removed when `listen()` returns. Who may connect is decided
-/// by the permissions of the directory that holds it.
+/// by the permissions of the directory that holds it. On Windows it needs a
+/// build for Windows 10 1803 or later (`-Dtarget=x86_64-windows.win10_rs4-gnu`):
+/// std leaves Unix sockets out of an older target, and `listen()` then fails
+/// with `error.AddressFamilyUnsupported`.
 pub const ListenOptions = struct {
     port: ?u16 = null,
     host: ?[]const u8 = null,
