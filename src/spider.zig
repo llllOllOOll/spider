@@ -84,6 +84,11 @@ pub const Hub = @import("ws/hub.zig").Hub;
 pub const Ws = @import("ws/ws.zig").Ws;
 /// One Server-Sent Events stream, as its handler sees it.
 pub const Sse = @import("ws/sse.zig").Sse;
+/// One client of a stream route: a live picture sent as
+/// `multipart/x-mixed-replace` (see `Server.stream`).
+pub const Stream = @import("ws/stream.zig").Stream;
+/// The newest frame of a live picture, which stream routes follow.
+pub const LatestFrame = @import("ws/latest_frame.zig").LatestFrame;
 /// PostgreSQL: `init`, `query`, `queryOne`, `queryExecute`, `begin`. Opt-in with `-Dpg=true`.
 pub const pg = @import("spider_pg");
 /// SQLite: `init`, `query`, `queryOne`, `queryExecute`, `begin`. Opt-in with `-Dsqlite=true`.
@@ -300,6 +305,8 @@ test {
     _ = @import("core/modules_test.zig");
     _ = @import("ws/hub.zig");
     _ = @import("ws/sse.zig");
+    _ = @import("ws/stream.zig");
+    _ = @import("ws/latest_frame.zig");
     _ = @import("binding/multipart.zig");
     _ = @import("binding/form.zig");
     _ = @import("modules/push.zig");

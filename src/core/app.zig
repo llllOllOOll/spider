@@ -42,7 +42,9 @@ const health_mod = @import("../modules/health.zig");
 const Hub = @import("../ws/hub.zig").Hub;
 const Ws = @import("../ws/ws.zig").Ws;
 const sse_mod = @import("../ws/sse.zig");
+const stream_mod = @import("../ws/stream.zig");
 const Sse = sse_mod.Sse;
+const Stream = stream_mod.Stream;
 const websocket = @import("../ws/websocket.zig");
 const Watchdog = @import("watchdog.zig").Watchdog;
 const TimedReader = @import("timed_stream.zig").TimedReader;
@@ -720,6 +722,7 @@ fn handleConnection(ctx: ConnCtx) error{Canceled}!void {
                 ._sse_hub = ctx.sse_hub,
                 ._request_id = request_id,
                 ._watch = &watch,
+                ._stream_write_timeout_ms = ctx.config.stream_write_timeout_ms,
                 ._trusted_proxies = ctx.config.trusted_proxies,
                 ._sse_allowed_origins = ctx.config.sse_allowed_origins,
                 ._dev_reload = dev_reload.compiled_in and (ctx.config.dev_reload orelse false),
@@ -1232,6 +1235,8 @@ pub fn Server(comptime T: type) type {
         views_index: ?views_mod.ViewsIndex = null,
         ws_route_hubs: std.ArrayListUnmanaged(WsRouteHub) = .empty,
         sse_hub: ?Hub = null,
+        // internal: the `<spider-frames>` script route was added (ensureFramesScript).
+        serves_frames_script: bool = false,
         sse_threaded: ?std.Io.Threaded = null,
         /// Requested via sseHeartbeat()/sseSweep(); started by listen() once
         /// the hub runs on the server's Io (see bindHubs).
@@ -1602,6 +1607,14 @@ pub fn Server(comptime T: type) type {
         // The dedicated Io.Threaded only serves calls made before listen()
         // (e.g. an emit during setup); listen() switches the hub to the
         // server's own Io (bindHubs) before the first connection.
+        // A page shows a stream route with `<spider-frames>`: the server that
+        // has one serves its script, once.
+        fn ensureFramesScript(self: *Self) void {
+            if (self.serves_frames_script) return;
+            self.serves_frames_script = true;
+            _ = self.get(stream_mod.script_path, stream_mod.serveScript, .{ .public = true, .quiet_log = true });
+        }
+
         fn ensureSseHub(self: *Self) void {
             if (self.sse_hub == null) {
                 self.sse_threaded = std.Io.Threaded.init(std.heap.smp_allocator, .{ .environ = processEnviron() });
@@ -1686,6 +1699,19 @@ pub fn Server(comptime T: type) type {
             self.ensureSseHub();
             self.router.addRoute(.GET, path, .{
                 .handler = sse_mod.buildHandler(handler),
+                .middlewares = comptime route_config.middlewares(config),
+                .meta = comptime route_config.metaOf(config),
+            }) catch unreachable;
+            return self;
+        }
+
+        /// Registers a stream route (a GET) with a route config, the same one
+        /// as get(). The handler receives one client; see `spider.Stream`.
+        /// When it returns, the connection is closed.
+        pub fn stream(self: *Self, path: []const u8, comptime handler: fn (*Stream) anyerror!void, comptime config: anytype) *Self {
+            self.ensureFramesScript();
+            self.router.addRoute(.GET, path, .{
+                .handler = stream_mod.buildHandler(handler),
                 .middlewares = comptime route_config.middlewares(config),
                 .meta = comptime route_config.metaOf(config),
             }) catch unreachable;
@@ -2127,6 +2153,7 @@ pub fn Server(comptime T: type) type {
             // carried it over correctly — this only needs to make sure the
             // server's shared hub exists for it to actually work at runtime.
             if (child.has_sse) self.ensureSseHub();
+            if (child.has_stream) self.ensureFramesScript();
 
             return self;
         }

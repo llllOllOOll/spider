@@ -515,6 +515,18 @@ used.
 
 ### Added
 
+- **Stream routes: a live picture (a camera, a screen) on a page.**
+  `stream(path, handler, config)`, on the server and on a group, sends
+  frames one after the other as they are, with no re-encoding
+  (`stream.frame(media_type, bytes)`), and the page shows them with
+  `<spider-frames src="...">`, from `/_spider/frames.js`, which the server
+  serves once it has a stream route: it draws the newest frame on a canvas
+  and reopens the stream when it drops, the same in a browser and in a
+  desktop window. `spider.LatestFrame` holds the newest frame of a
+  picture, published from any thread (`camera.publish(io, jpeg)`), and
+  `stream.follow(&camera, "image/jpeg")` sends each new one; a client that
+  reads slower skips to the newest, so memory stays at one frame. Writes
+  are bounded by `Config.stream_write_timeout_ms`, like SSE.
 - **`spider.WsHub("/chat")`: an ordinary handler reaches a WebSocket
   route's hub.** A handler takes it as a parameter and tells that route's
   sockets something (`room.value.broadcast("news")`). `listen()` refuses to

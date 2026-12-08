@@ -10,6 +10,8 @@ const handler_mod = @import("../core/handler.zig");
 const MiddlewareFn = @import("../core/context.zig").MiddlewareFn;
 const sse_mod = @import("../ws/sse.zig");
 const Sse = sse_mod.Sse;
+const stream_mod = @import("../ws/stream.zig");
+const Stream = stream_mod.Stream;
 
 const PathMiddlewareEntry = struct {
     path: []const u8,
@@ -43,6 +45,9 @@ pub const Group = struct {
     path_middlewares: [32]PathMiddlewareEntry = undefined,
     path_middleware_count: usize = 0,
     has_sse: bool = false,
+    // internal: a stream route was added; the server it is mounted on
+    // serves the `<spider-frames>` script.
+    has_stream: bool = false,
     /// From defaults(): RBAC middlewares and flags for routes that don't
     /// declare their own access rules.
     default_middlewares: []const MiddlewareFn = &.{},
@@ -179,6 +184,14 @@ pub const Group = struct {
     pub fn sseWith(self: *Group, path: []const u8, comptime handler: fn (*Sse) anyerror!void, comptime config: anytype) *Group {
         self.has_sse = true;
         return self.route(.GET, path, sse_mod.buildHandler(handler), &.{}, &.{}, config);
+    }
+
+    /// Adds a stream route (a GET) under the group's prefix, with a route
+    /// config like get(): the group's defaults() apply unless the config
+    /// declares its own access. See `spider.Stream`.
+    pub fn stream(self: *Group, path: []const u8, comptime handler: fn (*Stream) anyerror!void, comptime config: anytype) *Group {
+        self.has_stream = true;
+        return self.route(.GET, path, stream_mod.buildHandler(handler), &.{}, &.{}, config);
     }
 
     /// Adds a middleware for the group's prefix followed by `path_suffix`,

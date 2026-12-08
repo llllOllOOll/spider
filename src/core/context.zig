@@ -269,6 +269,8 @@ pub const Ctx = struct {
     /// This connection's watchdog entry (deadlines), for SSE/WebSocket
     /// streams to bound their writes. Null outside Server.listen().
     _watch: ?*Watchdog.Entry = null,
+    // internal: Config.stream_write_timeout_ms, for a stream route's writes.
+    _stream_write_timeout_ms: u32 = 0,
     /// What the matched route declared (.public, .quiet_log, .allow_http,
     /// roles); defaults when no route matched.
     _route: RouteMeta = .{},
