@@ -965,6 +965,13 @@ test "server: scalar, struct and parameters" {
     try testing.expectEqual(null, try queryOne(Row, a, "SELECT 1 AS id WHERE 1 = 0", .{}));
     try testing.expectError(error.ColumnMissing, query(struct { nope: i32 }, a, "SELECT 1 AS id", .{}));
     try testing.expectError(error.UnexpectedNull, query(struct { id: i32 }, a, "SELECT CAST(NULL AS int) AS id", .{}));
+
+    // A statement longer than one packet (encrypted, each packet in its own
+    // TLS record), as a batch and as an RPC.
+    const pad = try a.alloc(u8, 20_000);
+    @memset(pad, 'x');
+    try testing.expectEqual(@as(i64, 1), try query(i64, a, try std.mem.concat(a, u8, &.{ "SELECT CAST(1 AS bigint) --", pad }), .{}));
+    try testing.expectEqual(@as(i64, 5), try query(i64, a, try std.mem.concat(a, u8, &.{ "SELECT @p1 + 0 --", pad }), .{@as(i64, 5)}));
 }
 
 test "server: script, typed errors, transactions" {

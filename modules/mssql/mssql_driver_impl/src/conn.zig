@@ -320,6 +320,10 @@ pub const Conn = struct {
             self.packet_id +%= 1;
             try w.writeAll(&header);
             try w.writeAll(payload[off..][0..chunk]);
+            // Encrypted, each packet travels in a TLS record of its own: the
+            // server drops the connection when one record holds the end of a
+            // packet and the start of the next.
+            if (self.tls) |*t| try t.writer.flush();
             off += chunk;
             if (last) break;
         }
