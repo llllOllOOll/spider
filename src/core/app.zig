@@ -47,8 +47,9 @@ const Sse = sse_mod.Sse;
 const Stream = stream_mod.Stream;
 const websocket = @import("../ws/websocket.zig");
 const Watchdog = @import("watchdog.zig").Watchdog;
-const TimedReader = @import("timed_stream.zig").TimedReader;
-const TimedWriter = @import("timed_stream.zig").TimedWriter;
+const timed_stream = @import("timed_stream.zig");
+const TimedReader = timed_stream.TimedReader;
+const TimedWriter = timed_stream.TimedWriter;
 const ArenaRecycler = @import("arena_recycler.zig").ArenaRecycler;
 const handler_mod = @import("handler.zig");
 const route_config = @import("../routing/route_config.zig");
@@ -413,6 +414,7 @@ fn headerIgnoreCase(headers: std.StringHashMapUnmanaged([]const u8), name: []con
 }
 
 fn handleConnection(ctx: ConnCtx) error{Canceled}!void {
+    timed_stream.markServing();
     defer ctx.stream.close(ctx.io);
     // Registered after the close defer, so it is unregistered before the
     // socket is closed (see watchdog.zig on fd reuse).

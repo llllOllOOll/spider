@@ -8,11 +8,25 @@
 //! system: past it, a read ends as if the client had closed (what the
 //! shutdown gives) and a write fails, and the connection ends through its
 //! normal path. With no deadline armed they are plain reads and writes.
+//!
+//! A write from a thread the server does not run (an app's worker or job
+//! emitting to an SSE stream through the hub) is a plain write too: there
+//! the zio backend has no event loop to wait on a timer with, and the
+//! watchdog's shutdown is what bounds it.
 
 const std = @import("std");
 const Io = std.Io;
 const Watchdog = @import("watchdog.zig").Watchdog;
 const sys = @import("../internal/sys.zig");
+
+/// Whether this thread runs the server's connections (handleConnection
+/// marks it): only there may a read or a write wait on a timer.
+threadlocal var serving: bool = false;
+
+// internal: handleConnection calls it on the thread that runs it.
+pub fn markServing() void {
+    serving = true;
+}
 
 pub const TimedReader = struct {
     io: Io,
@@ -63,6 +77,7 @@ pub const TimedReader = struct {
     /// The read, bounded by the armed deadline. A deadline already past, or
     /// one reached while waiting, ends the stream.
     fn operate(r: *TimedReader, operation: Io.Operation) error{ EndOfStream, Canceled }!Io.Operation.Result {
+        if (!serving) return r.io.operate(operation);
         const deadline = r.watch.deadline.load(.acquire);
         if (deadline == 0) return r.io.operate(operation);
         const left = deadline - sys.monotonicNs();
@@ -111,6 +126,7 @@ pub const TimedWriter = struct {
     /// write fails. A read deadline is not the writer's: the answer to a
     /// body that stopped arriving (400) still goes out.
     fn operate(w: *TimedWriter, operation: Io.Operation) error{ Timeout, Canceled }!Io.Operation.Result {
+        if (!serving) return w.io.operate(operation);
         const watch = w.watch orelse return w.io.operate(operation);
         if (watch.how.load(.acquire) != .both) return w.io.operate(operation);
         const deadline = watch.deadline.load(.acquire);

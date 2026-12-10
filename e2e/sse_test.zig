@@ -64,6 +64,14 @@ fn roomCount(c: *spider.Ctx) !spider.Response {
     return c.text(try std.fmt.allocPrint(c.arena, "{d}", .{c.sseHub().channelCount(channel)}), .{});
 }
 
+/// The app's hub, for a test that emits from a thread of its own.
+var app_hub: ?*spider.Hub = null;
+
+fn captureHub(c: *spider.Ctx) !spider.Response {
+    app_hub = c.sseHub();
+    return c.text("ok", .{});
+}
+
 fn boom(_: *spider.Ctx) !spider.Response {
     return error.Forbidden;
 }
@@ -89,6 +97,7 @@ fn runApp(p: u16) void {
         .get("/sse-count", count, .{})
         .get("/sse-count/:room", roomCount, .{})
         .get("/hello", hello, .{})
+        .get("/capture-hub", captureHub, .{})
         .get("/boom", boom, .{})
         .listen(.{ .port = p, .host = "127.0.0.1" }) catch |err| {
         std.log.err("sse app listen() failed: {s}", .{@errorName(err)});
@@ -382,4 +391,28 @@ test "sse: a stream is not open for the client before its handler is on its chan
     // "what is sent from now on arrives".
     _ = try h.request(io, arena.allocator(), port, "/emit/slow", .{ .method = "POST", .body = "" });
     try client.expectContains("event: ping");
+}
+
+test "sse: an event emitted from a thread outside the server reaches the client, and the server lives on" {
+    // A worker or a job of the app runs on a thread of its own: its write
+    // to an SSE stream is bounded by the write deadline like any other.
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try ensureStarted(io);
+
+    var client: SseClient = undefined;
+    try client.open(io, "outside");
+    defer client.close(io);
+    try waitForCountAt(io, arena.allocator(), "/sse-count/outside", 1);
+    _ = try h.request(io, arena.allocator(), port, "/capture-hub", .{});
+
+    // This thread is the test's, not one of the server's.
+    app_hub.?.emitHtmlTo("room:outside", "", "<p>from a thread</p>");
+    try client.expectContains("<p>from a thread</p>");
+
+    const res = try h.request(io, arena.allocator(), port, "/hello", .{});
+    try std.testing.expectEqualStrings("hello", res.body);
 }

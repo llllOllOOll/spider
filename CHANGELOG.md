@@ -98,7 +98,11 @@ used.
   the deadlines shut the socket down, which wakes nothing on Windows. The
   connection's reads and writes now wait at most until the deadline
   themselves, on every system. With `-Dio_backend=threaded` on Windows
-  they still do not close anything (the README says so).
+  they still do not close anything (the README says so). A write from a
+  thread the server does not run (an app's worker or job emitting to an
+  SSE stream through the hub, the hub's heartbeat) stays a plain write,
+  bounded by the shutdown alone: waiting on a timer there aborted the
+  process with zio, which has no event loop on such a thread.
 - **Windows, zio backend: no more `SetWaitableTimer failed: INVALID_PARAMETER`
   lines.** Spider's waits (the connection deadlines' sweep, the accept
   backoff, the hubs' heartbeats, `spider.testing`) slept on the wall clock,
