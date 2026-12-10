@@ -536,7 +536,7 @@ test "the generated Dockerfile builds with the official Zig release" {
     try std.testing.expect(has(u8, dockerfile_tmpl, "llllollooll/zig") == null);
     try std.testing.expect(has(u8, dockerfile_tmpl, "https://ziglang.org/download/${ZIG_VERSION}/") != null);
     try std.testing.expect(has(u8, dockerfile_tmpl, "sha256sum -c") != null);
-    try std.testing.expect(has(u8, dockerfile_tmpl, "ARG ZIG_VERSION=0.17.0") != null);
+    try std.testing.expect(has(u8, dockerfile_tmpl, "ARG ZIG_VERSION=0.17.1") != null);
 }
 
 test "the generated .dockerignore keeps secrets and local builds out of the image" {
@@ -671,7 +671,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8, ui_ki
         .argv = &.{ "zig", "version" },
     }) catch {
         std.debug.print("error: 'zig' command not found\n", .{});
-        std.debug.print("Spider requires Zig 0.17.0.\n", .{});
+        std.debug.print("Spider requires Zig 0.17.1.\n", .{});
         std.debug.print("Download at: https://ziglang.org/download/\n", .{});
         return error.ZigNotFound;
     };

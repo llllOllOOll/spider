@@ -1,13 +1,13 @@
 # std_http — pacman's copy of Zig's HTTP client
 
-`Client.zig` is Zig 0.17.0's `lib/std/http/Client.zig` (MIT, `LICENSE`) with
+`Client.zig` is Zig 0.17.1's `lib/std/http/Client.zig` (MIT, `LICENSE`) with
 a few changes. pacman imports it instead of `std.http.Client`; everything
 else (`std.http.Reader`, `std.crypto.tls`, …) still comes from the standard
 library. Nobody has to patch their Zig to build Spider.
 
 ## Why it exists
 
-Zig 0.17.0 cannot put TLS on top of a tunnel:
+Zig 0.17.1 cannot put TLS on top of a tunnel:
 
 - **https through an HTTP proxy.** `connectProxied` returns the CONNECT
   tunnel as a plain connection, so the request goes out unencrypted and the
@@ -44,6 +44,12 @@ Zig 0.17.0 cannot put TLS on top of a tunnel:
    instead of handed out), and `ConnectionPool.dropIdle` (closes the idle
    connections to one host). `src/request.zig` uses them to send a request
    again when the server had closed its pooled connection.
+
+8. `sendBodyUnflushed` does not set `http.BodyWriter.client_request`: that
+   field points at `std.http.Client.Request`, not at this copy's `Request`.
+   So `Request.payload_pending` is never cleared, and a connection that sent
+   a body is closed in `deinit` instead of returned to the pool, as every
+   request with a body was under Zig 0.17.0.
 
 To see the exact difference:
 

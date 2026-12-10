@@ -12,6 +12,14 @@ used.
 
 ### Breaking changes
 
+- **Spider needs Zig 0.17.1.** Zig 0.17.1 gave `std.http.Reader` a
+  required `side` field, so the HTTP client's copy of `std.http.Client`
+  (`modules/pacman/src/std_http/`) no longer compiled, and with it every
+  app that makes requests (R2, push, any `spider.http_client` call). The
+  copy now follows Zig 0.17.1's client, which does not compile on 0.17.0:
+  `minimum_zig_version` is `0.17.1` for Spider and for apps `spider new`
+  generates, and their Dockerfile downloads 0.17.1. An existing app moves
+  its `minimum_zig_version` and the Zig it builds with to 0.17.1.
 - **`c.view` checks the template against the data when the app
   compiles; the unchecked view is gone.** What `c.viewChecked` did is now
   `c.view`: the name is known at compile time, and a missing template, a

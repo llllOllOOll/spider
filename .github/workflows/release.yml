@@ -39,7 +39,7 @@ jobs:
       - name: Install Zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       - name: Build Spider CLI
         run: zig build -Doptimize=ReleaseSafe -Dtarget=${{ matrix.target }}

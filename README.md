@@ -10,8 +10,8 @@ scaffolds apps and checks them.
 📖 **Documentation:** this README, and [`llms.txt`](llms.txt) — the maintained API reference  
 🔧 **CLI:** `spider new myapp`
 
-> **Spider runs on the official Zig 0.17.0 release** (since Spider 0.8.0). No development
-> build, no patched compiler: download Zig 0.17.0 from
+> **Spider runs on the official Zig 0.17.1 release** (0.17.0 from Spider 0.8.0 to
+> 0.12.1). No development build, no patched compiler: download Zig 0.17.1 from
 > [ziglang.org/download](https://ziglang.org/download/) and build. From now
 > on Spider only targets official Zig releases; the next move is to 0.18.0,
 > when it ships. See [Zig Version Policy](#zig-version-policy).
@@ -116,18 +116,18 @@ Easiest: `spider new myapp` generates all of this.
 
 ## Requirements
 
-Zig **0.17.0**, the official release, unmodified:
+Zig **0.17.1**, the official release, unmodified:
 
 ```bash
 zig version
-# 0.17.0
+# 0.17.1
 ```
 
 Download it from [ziglang.org/download](https://ziglang.org/download/).
 `minimum_zig_version` in `build.zig.zon` declares the same version (Spider
 and generated apps). In GitHub Actions,
 [`mlugg/setup-zig`](https://codeberg.org/mlugg/setup-zig) installs it
-(`with: version: 0.17.0`).
+(`with: version: 0.17.1`).
 
 ### Platforms
 
@@ -1573,7 +1573,8 @@ for a `-dev` CLI).
 
 | Spider | Zig |
 |---|---|
-| 0.8.0 – 0.12.1, 0.14.0-dev | 0.17.0 |
+| 0.14.0-dev | 0.17.1 |
+| 0.8.0 – 0.12.1 | 0.17.0 |
 | up to 0.7.0 | 0.17.0 development builds |
 
 ### Moving from 0.12 to 0.14
@@ -1611,15 +1612,17 @@ in new projects (`--htmx=2` for htmx 2).
 
 **Spider follows official Zig releases only.**
 
-- Today that is **Zig 0.17.0** (see [Requirements](#requirements)): it is
+- Today that is **Zig 0.17.1** (see [Requirements](#requirements)): it is
   `minimum_zig_version` in `build.zig.zon`, for Spider and for generated
   apps, and what the release CI builds with.
-- Spider stays on 0.17.0 until **Zig 0.18.0 is released**, and moves then.
+- Spider moves to a patch release of the same Zig (0.17.0 to 0.17.1) when
+  the standard library changes under it, and to **Zig 0.18.0 when it is
+  released**.
   It does not follow Zig's development branch any more: no pinned nightly
   to hunt for on mirrors, no patched standard library.
 - To use Spider you install one thing, the official Zig release from
   [ziglang.org/download](https://ziglang.org/download/).
-- Other Zig versions are not supported: older ones (including 0.17.0
+- Other Zig versions are not supported: older ones (0.17.0, and its
   development builds) are refused by `minimum_zig_version`, and master
   builds may not compile Spider.
 
