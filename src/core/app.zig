@@ -1841,9 +1841,26 @@ pub fn Server(comptime T: type) type {
         /// names are not in increasing order, when two have the same
         /// number, or when a file has no SQL.
         pub fn migrations(self: *Self, comptime list: []const migration_mod.Migration) *Self {
-            // listProblem raises the comptime quota with each migration.
+            return self.migrationsWith(list, .{});
+        }
+
+        /// `migrations`, for a list that already holds two migrations with
+        /// the same number that ran on every database the app uses:
+        /// renumbering one would run it again. List those numbers, and
+        /// they keep running in the order of the rest of their names:
+        ///
+        /// ```zig
+        /// _ = server.migrationsWith(@import("migrations").all, .{
+        ///     .shared_numbers = &.{ "1789000000", "1789000100" },
+        /// });
+        /// ```
+        ///
+        /// Any other shared number still fails the build, and so does a
+        /// listed number that two migrations no longer share.
+        pub fn migrationsWith(self: *Self, comptime list: []const migration_mod.Migration, comptime options: migration_mod.ListOptions) *Self {
+            // listProblemWith raises the comptime quota with each migration.
             comptime {
-                if (migration_mod.listProblem("migrations", list)) |p| @compileError(p);
+                if (migration_mod.listProblemWith("migrations", list, options)) |p| @compileError(p);
             }
             self.app_migrations = list;
             return self;

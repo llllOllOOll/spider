@@ -183,6 +183,8 @@ pub const Manifest = @import("core/module.zig").Manifest;
 pub const ModuleEnv = @import("core/module.zig").Env;
 /// One database migration, a module's or the app's own: `.{ .name = "0001_init", .sql = @embedFile(...) }`.
 pub const Migration = @import("core/migration.zig").Migration;
+/// The options of `server.migrationsWith`: numbers the app's list may share.
+pub const MigrationsOptions = @import("core/migration.zig").ListOptions;
 /// Given to a module's `check(c)` before the server starts: `c.fail(...)`, `c.env(...)`.
 pub const Check = @import("core/module.zig").Check;
 /// The modules' checks (`server.check`): `report.ok()`, `report.write(w)`.

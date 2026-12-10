@@ -124,7 +124,12 @@ used.
   before `_create_rooms`), which nobody chose and which can break a new
   database. The message names both: give the one that has not run
   anywhere yet a higher number (a renamed migration that already ran
-  would run again).
+  would run again). When both already ran on every database the app
+  uses, `server.migrationsWith(list, .{ .shared_numbers = &.{"NNNN"} })`
+  takes `server.migrations(list)`'s place and lists those numbers: they
+  keep the order of the rest of their names, every other shared number is
+  still refused, and so is a listed number that two migrations no longer
+  share.
 - **A migration with CRLF line ends runs.** The `src/core/db/migrations.zig`
   that `spider new` writes looked for `-- migrate:up` followed by `\n`: a
   file checked out with CRLF (Git on Windows does it by default) ran

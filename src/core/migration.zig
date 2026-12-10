@@ -76,12 +76,29 @@ pub fn number(name: []const u8) []const u8 {
     return name[0..n];
 }
 
+/// What an app may tell Spider about its own list of migrations
+/// (`server.migrationsWith`).
+pub const ListOptions = struct {
+    /// Numbers that two migrations of the list share, where both have
+    /// already run on every database the app uses (they were written
+    /// before such lists were refused). They keep running in the order of
+    /// the rest of their names, which is the order they ran in. Every
+    /// other shared number is still refused, and so is a number here that
+    /// two migrations of the list no longer share.
+    shared_numbers: []const []const u8 = &.{},
+};
+
 // internal: why a list of migrations is refused (a name, the order, the
 // SQL), or null when every one is valid. `name` is printed at the start.
 // The comptime branch budget follows the list: each migration adds
 // what its checks can cost (`checkBranches`), so a long list or a long
 // file never exhausts a fixed quota.
 pub fn listProblem(comptime owner: []const u8, comptime list: []const Migration) ?[]const u8 {
+    return listProblemWith(owner, list, .{});
+}
+
+// internal: listProblem, with the numbers the app says may be shared.
+pub fn listProblemWith(comptime owner: []const u8, comptime list: []const Migration, comptime options: ListOptions) ?[]const u8 {
     var quota: u32 = 10_000;
     for (list, 0..) |m, i| {
         quota +|= checkBranches(m.sql.len);
@@ -92,10 +109,27 @@ pub fn listProblem(comptime owner: []const u8, comptime list: []const Migration)
             return std.fmt.comptimePrint("{s}: migration \"{s}\" must come after \"{s}\" (names in increasing order, each once)", .{ owner, list[i - 1].name, m.name });
         // Two numbers alike run in the order of the rest of their names,
         // which nobody chose (two branches, or two generators in one second).
-        if (i > 0 and std.mem.eql(u8, number(list[i - 1].name), number(m.name)))
-            return std.fmt.comptimePrint("{s}: migrations \"{s}\" and \"{s}\" have the same number: give the one that has not run anywhere yet a higher number", .{ owner, list[i - 1].name, m.name });
+        if (i > 0 and std.mem.eql(u8, number(list[i - 1].name), number(m.name)) and !isListed(number(m.name), options.shared_numbers))
+            return std.fmt.comptimePrint("{s}: migrations \"{s}\" and \"{s}\" have the same number: give the one that has not run anywhere yet a higher number (when both already ran everywhere, list the number in the shared_numbers of server.migrationsWith)", .{ owner, list[i - 1].name, m.name });
+    }
+    // A listed number two migrations no longer share would let a new one
+    // take it unnoticed.
+    for (options.shared_numbers) |n| {
+        var count: usize = 0;
+        for (list) |m| {
+            if (std.mem.eql(u8, number(m.name), n)) count += 1;
+        }
+        if (count < 2)
+            return std.fmt.comptimePrint("{s}: shared number \"{s}\" is not shared by two migrations of the list: take it out of shared_numbers", .{ owner, n });
     }
     return null;
+}
+
+fn isListed(n: []const u8, listed: []const []const u8) bool {
+    for (listed) |l| {
+        if (std.mem.eql(u8, l, n)) return true;
+    }
+    return false;
 }
 
 /// The part of a migration file that runs: what follows a `-- migrate:up`
@@ -216,10 +250,25 @@ test "listProblem: valid names, in increasing order, each with SQL" {
         .{ .name = "0001_a", .sql = "-- migrate:up\n\n-- migrate:down\nDROP TABLE t;" },
     }).?);
     try std.testing.expect(comptime listProblem("app", &.{.{ .name = "1_a", .sql = "SELECT 1" }}) != null);
-    try std.testing.expectEqualStrings("app: migrations \"1791667710_create_bookings\" and \"1791667710_create_rooms\" have the same number: give the one that has not run anywhere yet a higher number", comptime listProblem("app", &.{
+    try std.testing.expectEqualStrings("app: migrations \"1791667710_create_bookings\" and \"1791667710_create_rooms\" have the same number: give the one that has not run anywhere yet a higher number (when both already ran everywhere, list the number in the shared_numbers of server.migrationsWith)", comptime listProblem("app", &.{
         .{ .name = "1791667710_create_bookings", .sql = "SELECT 1" },
         .{ .name = "1791667710_create_rooms", .sql = "SELECT 1" },
     }).?);
+}
+
+test "listProblemWith: a listed shared number is accepted, any other still refused" {
+    const list: []const Migration = &.{
+        .{ .name = "1789000000_create_meters", .sql = "SELECT 1" },
+        .{ .name = "1789000000_extend_vendors", .sql = "SELECT 1" },
+        .{ .name = "1790000000_create_bills", .sql = "SELECT 1" },
+        .{ .name = "1790000000_create_rates", .sql = "SELECT 1" },
+    };
+    try std.testing.expect(comptime listProblemWith("app", list, .{ .shared_numbers = &.{ "1789000000", "1790000000" } }) == null);
+    // The second pair is not listed.
+    try std.testing.expectEqualStrings("app: migrations \"1790000000_create_bills\" and \"1790000000_create_rates\" have the same number: give the one that has not run anywhere yet a higher number (when both already ran everywhere, list the number in the shared_numbers of server.migrationsWith)", comptime listProblemWith("app", list, .{ .shared_numbers = &.{"1789000000"} }).?);
+    // A listed number that no two migrations share any more is refused.
+    try std.testing.expectEqualStrings("app: shared number \"1791000000\" is not shared by two migrations of the list: take it out of shared_numbers", comptime listProblemWith("app", list, .{ .shared_numbers = &.{ "1789000000", "1790000000", "1791000000" } }).?);
+    try std.testing.expectEqualStrings("app: shared number \"1789000000\" is not shared by two migrations of the list: take it out of shared_numbers", comptime listProblemWith("app", list[1..], .{ .shared_numbers = &.{ "1789000000", "1790000000" } }).?);
 }
 
 test "checksum: stable, and changes with the text" {
