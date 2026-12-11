@@ -1,5 +1,5 @@
 //! Internal: build-time tool that writes the embedded templates file.
-//! Usage: generate-templates <source_dir> <output_file> [shown_dir]
+//! Usage: generate-templates <source_dir> <output_file> [shown_dir] [--require-compiled]
 //! (`shown_dir`: the directory as messages name it). It walks
 //! `source_dir` and writes a Zig file declaring `EmbeddedTemplates`, a
 //! struct with one `@embedFile` field per .html and .md file found, and
@@ -8,6 +8,8 @@
 //! file, for its messages; `spider_fragments`: what each
 //! component reads when rendered alone, for `Ctx.viewFragment`; and `elroy`: the
 //! templates Elroy compiles to Zig functions (render/elroy/codegen.zig).
+//! It lists the templates Elroy left to the interpreter, with the reason;
+//! with `--require-compiled` they end the program instead.
 
 const std = @import("std");
 const manifest = @import("render/manifest.zig");
@@ -36,7 +38,12 @@ pub fn main(init: std.process.Init) !void {
     // (addTemplates passes the directory as the app's build.zig wrote it),
     // else `source_dir` when it is relative; an absolute one is a cache
     // path, left out.
-    const shown_dir: []const u8 = args_it.next() orelse
+    var shown_arg: ?[]const u8 = null;
+    var require_compiled = false;
+    while (args_it.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--require-compiled")) require_compiled = true else shown_arg = arg;
+    }
+    const shown_dir: []const u8 = shown_arg orelse
         (if (std.fs.path.isAbsolute(source_dir)) "" else source_dir);
     var output = try std.ArrayList(u8).initCapacity(allocator, 4096);
     defer output.deinit(allocator);
@@ -52,14 +59,17 @@ pub fn main(init: std.process.Init) !void {
     const found = try findTemplates(io, allocator, dir, shown_dir);
 
     var sources: std.ArrayList(manifest.Source) = .empty;
+    // Whether each of `sources` is a template's own name (not an old one).
+    var own_names: std.ArrayList(bool) = .empty;
     // Each template's text and file, for Elroy to write slices of it.
     var embeds: std.ArrayList(struct { text: []const u8, path: []const u8 }) = .empty;
-    for (found.entries) |entry| {
+    for (found.entries, 0..) |entry, i| {
         try output.print(allocator, "    {f}: []const u8 = @embedFile(\"{f}\"),\n", .{ std.zig.fmtId(entry.name), std.zig.fmtString(entry.path) });
         if (!std.mem.endsWith(u8, entry.path, ".html")) continue;
         const text = try dir.readFileAlloc(io, entry.path, allocator, .limited(8 * 1024 * 1024));
         try sources.append(allocator, .{ .name = entry.name, .text = text, .file = try shownPath(allocator, shown_dir, entry.path) });
         try embeds.append(allocator, .{ .text = text, .path = entry.path });
+        try own_names.append(allocator, i < found.templates);
     }
     // What each template reads, for c.view (render/manifest.zig).
     try output.appendSlice(allocator, "\n    pub const spider_manifest = struct {\n");
@@ -100,9 +110,10 @@ pub fn main(init: std.process.Init) !void {
     for (sources.items) |src| try by_name.put(allocator, src.name, src.text);
     var unit = elroy.Unit.init(allocator, &by_name);
     for (embeds.items) |e| try unit.addSource(e.text, try std.fmt.allocPrint(allocator, "@embedFile(\"{s}\")", .{e.path}));
-    var compiled: usize = 0;
-    for (sources.items) |src| {
-        if (try elroy.generate(&unit, &output, src.name, src.text)) compiled += 1;
+    var report: Report = .{ .alc = allocator };
+    for (sources.items, own_names.items) |src, own| {
+        const outcome = try elroy.generate(&unit, &output, src.name, src.text);
+        if (own) try report.add(sources.items, src, outcome);
     }
     // The component and layout functions the templates call.
     try output.appendSlice(allocator, unit.code.items);
@@ -121,7 +132,75 @@ pub fn main(init: std.process.Init) !void {
     var writer: std.Io.File.Writer = .init(out_file, io, &buffer);
     try writer.interface.writeAll(formatted);
     try writer.interface.flush();
-    std.debug.print("Ride the lightning — {d} templates forged in {s} ({d} compiled by Elroy)\n", .{ found.templates, output_file, compiled });
+    std.debug.print("Ride the lightning — {d} templates forged in {s} ({d} of {d} compiled by Elroy)\n", .{ found.templates, output_file, report.compiled, report.compiled + report.refused });
+    report.print(require_compiled);
+    if (require_compiled and report.refused > 0) std.process.exit(1);
+}
+
+/// The templates Elroy left to the interpreter, by cause: one cause (a
+/// component Elroy cannot compile) often stops many pages.
+const Report = struct {
+    alc: std.mem.Allocator,
+    compiled: usize = 0,
+    refused: usize = 0,
+    causes: std.ArrayList(Cause) = .empty,
+
+    const Cause = struct { text: []const u8, templates: std.ArrayList([]const u8) = .empty };
+
+    fn add(r: *Report, sources: []const manifest.Source, src: manifest.Source, outcome: elroy.Outcome) !void {
+        const refusal = switch (outcome) {
+            .compiled => {
+                r.compiled += 1;
+                return;
+            },
+            .doc => return,
+            .refused => |refusal| refusal,
+        };
+        r.refused += 1;
+        const text = try causeText(r.alc, sources, src, refusal);
+        for (r.causes.items) |*c| if (std.mem.eql(u8, c.text, text)) {
+            try c.templates.append(r.alc, src.name);
+            return;
+        };
+        var cause: Cause = .{ .text = text };
+        try cause.templates.append(r.alc, src.name);
+        try r.causes.append(r.alc, cause);
+    }
+
+    fn print(r: *Report, required: bool) void {
+        if (r.refused == 0) return;
+        // The walk's order is the file system's: sorted, the list reads the
+        // same on every machine.
+        std.mem.sort(Cause, r.causes.items, {}, causeBefore);
+        for (r.causes.items) |c| std.mem.sort([]const u8, c.templates.items, {}, textBefore);
+        if (required)
+            std.debug.print("error: {d} template(s) are not compiled by Elroy, and addTemplatesWith(.{{ .require_compiled = true }}) requires it:\n", .{r.refused})
+        else
+            std.debug.print("{d} template(s) render with the interpreter (the same HTML, slower):\n", .{r.refused});
+        for (r.causes.items) |c| {
+            std.debug.print("  {s}\n    ", .{c.text});
+            for (c.templates.items, 0..) |name, i| std.debug.print("{s}{s}", .{ if (i == 0) "" else ", ", name });
+            std.debug.print("\n", .{});
+        }
+    }
+};
+
+fn causeBefore(_: void, a: Report.Cause, b: Report.Cause) bool {
+    return textBefore({}, a.text, b.text);
+}
+
+fn textBefore(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
+}
+
+/// `views/Nav.html:2: `count()`: why`: the file the refusal is in
+/// (the template's own, or a component or layout it uses).
+fn causeText(alc: std.mem.Allocator, sources: []const manifest.Source, src: manifest.Source, r: elroy.Refusal) ![]const u8 {
+    const file = for (sources) |s| {
+        if (s.text.ptr == r.origin.ptr) break s.file;
+    } else src.file;
+    if (r.what.len == 0) return std.fmt.allocPrint(alc, "{s}:{d}: {s}", .{ file, r.line(), r.why });
+    return std.fmt.allocPrint(alc, "{s}:{d}: `{s}`: {s}", .{ file, r.line(), r.what, r.why });
 }
 
 /// `entries`: every name an app calls a template by. `templates`: how many

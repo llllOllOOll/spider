@@ -25,6 +25,10 @@ const parsed_cache = @import("parsed_cache.zig");
 /// What a template does with a name it cannot find (see `Template.strict`).
 pub const Strictness = renderer_mod.Strictness;
 
+// internal: who is signed in, as templates read `current_user` (Ctx.view
+// gives it to the interpreter and to compiled templates).
+pub const User = struct { id: []const u8, email: []const u8, name: []const u8 };
+
 fn isRootTemplate(template_str: []const u8) bool {
     return std.mem.indexOf(u8, template_str, "<html") != null;
 }
@@ -98,6 +102,23 @@ pub const Template = struct {
 
     /// One entry of `globals`: a name and its value.
     pub const Global = struct { name: []const u8, value: Value };
+
+    // internal: `globals` as Ctx.view gives them: `current_user` (`id`,
+    // `email`, `name`), declared and without a value when no one is signed
+    // in (`if (current_user)` is false). Allocated with `alc`.
+    pub fn userGlobals(alc: std.mem.Allocator, user: ?User) ![]const Global {
+        const globals = try alc.alloc(Global, 1);
+        const u = user orelse {
+            globals[0] = .{ .name = "current_user", .value = .none };
+            return globals;
+        };
+        var fields: std.StringHashMapUnmanaged(Value) = .empty;
+        try fields.put(alc, "id", .{ .string = u.id });
+        try fields.put(alc, "email", .{ .string = u.email });
+        try fields.put(alc, "name", .{ .string = u.name });
+        globals[0] = .{ .name = "current_user", .value = .{ .object = fields } };
+        return globals;
+    }
 
     // Not generic: render() is instantiated once per data type.
     fn addGlobals(self: *const Template, ctx: *Context, alc: std.mem.Allocator) !void {

@@ -532,6 +532,14 @@ used.
 
 ### Added
 
+- **The build says which templates are not compiled, and why.** The
+  template generator lists each template that renders with the interpreter
+  in a release build, grouped by the cause and its file and line
+  (`src/shared/components/Tree.html:1: includes itself`, then the pages
+  that use it). Before, it printed only how many were compiled.
+  `spider_build.addTemplatesWith(b, spider_dep, .{ .dir = "src",
+  .require_compiled = true })` makes any of them fail the build.
+
 - **Translations: an app in several languages.** One JSON file per
   language in a folder (`locales/en.json`, `locales/pt-BR.json`), named in
   `build.zig` with `spider_build.addTranslations(b, spider_dep, .{ .dir =
@@ -548,8 +556,9 @@ used.
   its text, fail the build (in templates under `c.view`); a language file
   with a key, a plural or a `{name}` the default does not have fails it
   too, naming the file and the key; keys a language lacks are listed by the
-  build and show in the default language. Templates that translate render
-  with the interpreter, not Elroy.
+  build and show in the default language. Compiled templates (Elroy)
+  translate too, and read `current_user`: a page whose layout shows who is
+  signed in is no longer left to the interpreter.
 
 - **Stream routes: a live picture (a camera, a screen) on a page.**
   `stream(path, handler, config)`, on the server and on a group, sends

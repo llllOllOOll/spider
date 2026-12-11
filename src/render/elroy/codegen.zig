@@ -11,9 +11,14 @@
 //! (`slot`, `slot_<name>`), each rendered to a buffer first. Conditions are
 //! translated the way `evalBool` reads them, step by step.
 //!
-//! A template that uses what Elroy does not compile (`current_user`, a
-//! condition that calls a function, a component that includes itself, ...)
-//! gets no function: it keeps the interpreter.
+//! What a template reads from the request (`current_user`, `t(...)`,
+//! `locale()`) comes from `__r` (runtime `Scope`), which every function
+//! takes and passes on.
+//!
+//! A template that uses what Elroy does not compile (a condition that
+//! calls a function, a component that includes itself, ...)
+//! gets no function: it keeps the interpreter. `generate` says why
+//! (`Refusal`), for the build to list.
 
 const std = @import("std");
 const ast = @import("../ast.zig");
@@ -30,6 +35,32 @@ const Error = Unsupported || std.mem.Allocator.Error;
 
 /// The app's templates by name (the embedded map's keys).
 pub const Sources = std.StringHashMapUnmanaged([]const u8);
+
+/// Why a template keeps the interpreter: the first thing Elroy could not
+/// compile, in the template or in a component or layout it uses.
+pub const Refusal = struct {
+    /// The source it is in (one of `Sources`' texts, by address, or the
+    /// template's own).
+    origin: []const u8,
+    /// What was refused, as written (`count()`, `list[0]`); empty
+    /// when it is the whole source.
+    what: []const u8,
+    why: []const u8,
+
+    /// The line of `origin` where `what` first appears (1 when not found).
+    pub fn line(r: Refusal) usize {
+        const at = if (r.what.len == 0) 0 else std.mem.indexOf(u8, r.origin, r.what) orelse 0;
+        return 1 + std.mem.count(u8, r.origin[0..at], "\n");
+    }
+};
+
+/// What `generate` did with a template.
+pub const Outcome = union(enum) {
+    compiled,
+    /// A `-- doc` page: Markdown, not a template.
+    doc,
+    refused: Refusal,
+};
 
 const Binding = struct {
     name: []const u8,
@@ -85,7 +116,8 @@ pub const Unit = struct {
     alc: std.mem.Allocator,
     sources: *const Sources,
     fns: std.StringHashMapUnmanaged(*FnInfo) = .{},
-    failed: std.StringHashMapUnmanaged(void) = .{},
+    /// Functions that could not be compiled, and why.
+    failed: std.StringHashMapUnmanaged(Refusal) = .{},
     compiling: std.StringHashMapUnmanaged(void) = .{},
     /// The functions' code, to put next to the templates' functions.
     code: std.ArrayList(u8) = .empty,
@@ -94,6 +126,8 @@ pub const Unit = struct {
     /// generated file (`const __t<n> = @embedFile(...)`), so the code writes
     /// slices of it instead of a second copy of the same markup.
     embeds: std.AutoHashMapUnmanaged(usize, []const u8) = .{},
+    /// The first refusal of the template being generated.
+    refusal: ?Refusal = null,
 
     pub fn init(alc: std.mem.Allocator, sources: *const Sources) Unit {
         return .{ .alc = alc, .sources = sources };
@@ -119,7 +153,8 @@ pub const Unit = struct {
     /// The function for `nodes` (memoized by `key`).
     fn function(u: *Unit, key: []const u8, list: []const Node, inline_components: *const Sources, origin: []const u8) Error!*FnInfo {
         if (u.fns.get(key)) |f| return f;
-        if (u.failed.contains(key) or u.compiling.contains(key)) return error.Unsupported;
+        if (u.failed.get(key)) |r| return u.refuse(r);
+        if (u.compiling.contains(key)) return u.refuse(.{ .origin = origin, .what = "", .why = "includes itself" });
         try u.compiling.put(u.alc, key, {});
         defer _ = u.compiling.remove(key);
 
@@ -130,7 +165,7 @@ pub const Unit = struct {
         try sub.frames.append(u.alc, bottom);
         var body: std.ArrayList(u8) = .empty;
         sub.nodes(&body, list) catch |err| {
-            if (err == error.Unsupported) try u.failed.put(u.alc, key, {});
+            if (err == error.Unsupported) if (u.refusal) |r| try u.failed.put(u.alc, key, r);
             return err;
         };
 
@@ -142,14 +177,21 @@ pub const Unit = struct {
         try u.code.appendSlice(u.alc, ") type {\nreturn struct {");
         for (fields.items, 0..) |f, i| try u.code.print(u.alc, " {f}: T{d},", .{ std.zig.fmtId(f), i });
         try u.code.appendSlice(u.alc, " };\n}\n");
-        try u.code.print(u.alc, "fn __f{d}(w: *std.Io.Writer, alc: std.mem.Allocator, scope: anytype) !void {{\n", .{info.id});
+        try u.code.print(u.alc, "fn __f{d}(w: *std.Io.Writer, alc: std.mem.Allocator, __r: anytype, scope: anytype) !void {{\n", .{info.id});
         if (fields.items.len == 0) try u.code.appendSlice(u.alc, "_ = scope;\n");
+        if (!sub.r_used) try u.code.appendSlice(u.alc, "_ = __r;\n");
         if (!sub.alc_used) try u.code.appendSlice(u.alc, "_ = alc;\n");
         if (!sub.w_used) try u.code.appendSlice(u.alc, "_ = w;\n");
         try u.code.appendSlice(u.alc, body.items);
         try u.code.appendSlice(u.alc, "}\n");
         try u.fns.put(u.alc, key, info);
         return info;
+    }
+
+    /// Keeps `r` as the reason, unless one is kept already, and fails.
+    fn refuse(u: *Unit, r: Refusal) Unsupported {
+        if (u.refusal == null) u.refusal = r;
+        return error.Unsupported;
     }
 };
 
@@ -164,6 +206,8 @@ const Gen = struct {
     next_id: usize = 0,
     data_used: bool = false,
     alc_used: bool = false,
+    /// Whether the code reads the request's scope (`__r`).
+    r_used: bool = false,
     /// The template being compiled (keys its inline components).
     page_name: []const u8 = "",
     /// The source the nodes being compiled come from (text is written as
@@ -172,6 +216,20 @@ const Gen = struct {
     /// The writer the code being emitted writes to, and whether it did.
     w: []const u8 = "w",
     w_used: bool = false,
+
+    /// Fails on `what` (text of the source being compiled), saying why.
+    fn refuse(g: *Gen, what: []const u8, why: []const u8) Error {
+        const kept = g.unit.alc.dupe(u8, what) catch return error.OutOfMemory;
+        return g.unit.refuse(.{ .origin = g.origin, .what = kept, .why = why });
+    }
+
+    /// A condition that calls a function is an error at run time in the
+    /// interpreter; such a template stays there.
+    fn refuseCall(g: *Gen, op: []const u8) Error!void {
+        const quoted = op.len >= 2 and op[0] == '"' and op[op.len - 1] == '"';
+        if (!quoted and std.mem.indexOfScalar(u8, op, '(') != null)
+            return g.refuse(op, "a condition that calls a function (an error in the interpreter too)");
+    }
 
     fn newId(g: *Gen) usize {
         g.next_id += 1;
@@ -188,11 +246,15 @@ const Gen = struct {
 
     /// Where `expr` starts, seen from the first `depth` frames.
     fn rootIn(g: *Gen, expr: []const u8, depth: usize) Error!Root {
-        if (!isPath(expr)) return error.Unsupported;
+        if (!isPath(expr)) return g.refuse(expr, "not a name or a path");
         const end = std.mem.indexOfAny(u8, expr, ".[") orelse expr.len;
         const name = expr[0..end];
         const rest = if (end < expr.len and expr[end] == '.') expr[end + 1 ..] else expr[end..];
-        if (std.mem.eql(u8, name, "current_user")) return error.Unsupported;
+        // The request's user (or the page data's own `current_user`).
+        if (std.mem.eql(u8, name, "current_user")) {
+            g.r_used = true;
+            return .{ .handle = "__r.user", .path = expr };
+        }
         var i = depth;
         while (i > 0) {
             i -= 1;
@@ -234,7 +296,7 @@ const Gen = struct {
             .expr => |e| e,
             .buffer => |buffer| try std.fmt.allocPrint(g.alc, "E.html({s}.written())", .{buffer.name}),
             .prop_path => |p| blk: {
-                if (std.mem.indexOfScalar(u8, p, '[') != null) return error.Unsupported;
+                if (std.mem.indexOfScalar(u8, p, '[') != null) return g.refuse(p, "a prop given an indexed path");
                 const r = try g.rootIn(p, b.caller_depth);
                 break :blk try std.fmt.allocPrint(g.alc, "E.propExpr(E.lookup({s}, \"{f}\"))", .{ r.handle, std.zig.fmtString(r.path) });
             },
@@ -297,16 +359,39 @@ const Gen = struct {
             .slot => {},
             // The request's language is not among what a compiled
             // template is given: these render with the interpreter.
-            .translate => return error.Unsupported,
+            .translate => |tr| try g.translation(out, tr.key, tr.args),
             .call => |c| {
-                if (std.mem.eql(u8, c.name, "locale")) return error.Unsupported;
                 g.w_used = true;
                 g.alc_used = true;
                 var args: std.ArrayList(u8) = .empty;
                 for (c.args, 0..) |a, i| try args.print(g.alc, "{s}\"{f}\"", .{ if (i == 0) "" else ", ", std.zig.fmtString(a) });
-                try out.print(g.alc, "try E.call({s}, alc, \"{f}\", &[_][]const u8{{{s}}});\n", .{ g.w, std.zig.fmtString(c.name), args.items });
+                if (std.mem.eql(u8, c.name, "locale")) {
+                    g.r_used = true;
+                    try out.print(g.alc, "try E.locale({s}, alc, __r.translator, &[_][]const u8{{{s}}});\n", .{ g.w, args.items });
+                } else try out.print(g.alc, "try E.call({s}, alc, \"{f}\", &[_][]const u8{{{s}}});\n", .{ g.w, std.zig.fmtString(c.name), args.items });
             },
         }
+    }
+
+    /// `{ t("key", name: value) }`: each value's text as a condition reads
+    /// it (`resolveLen`), then the translation.
+    fn translation(g: *Gen, out: *std.ArrayList(u8), key: []const u8, args: []const ast.TranslateArg) Error!void {
+        g.w_used = true;
+        g.alc_used = true;
+        g.r_used = true;
+        const id = g.newId();
+        try out.appendSlice(g.alc, "{\n");
+        var list: std.ArrayList(u8) = .empty;
+        for (args, 0..) |a, i| {
+            const text = if (a.literal)
+                try std.fmt.allocPrint(g.alc, "E.lit(\"{f}\")", .{std.zig.fmtString(a.value)})
+            else
+                try g.operand(a.value);
+            try out.print(g.alc, "const __ta{d}_{d} = {s};\n", .{ id, i, text });
+            try list.print(g.alc, " .{{ .name = \"{f}\", .value = __ta{d}_{d}.slice() }},", .{ std.zig.fmtString(a.name), id, i });
+        }
+        try out.print(g.alc, "try E.translate({s}, alc, __r.translator, \"{f}\", &[_]E.Arg{{{s} }});\n", .{ g.w, std.zig.fmtString(key), list.items });
+        try out.appendSlice(g.alc, "}\n");
     }
 
     fn loop(g: *Gen, out: *std.ArrayList(u8), f: anytype) Error!void {
@@ -360,7 +445,7 @@ const Gen = struct {
         p.log_failure = false;
         const parsed = p.parse() catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => return error.Unsupported,
+            else => return g.unit.refuse(.{ .origin = src, .what = "", .why = "does not parse" }),
         };
         try g.parsed.put(g.alc, key, parsed.nodes);
         return parsed.nodes;
@@ -371,7 +456,7 @@ const Gen = struct {
         const src = g.findComponent(c.name) orelse return;
         const body_nodes = try g.parse(c.name, src);
         const decl: ?props_decl.Decl = if (props_decl.headerLine(src) != null)
-            (props_decl.parse(g.alc, src) catch return error.Unsupported)
+            (props_decl.parse(g.alc, src) catch return g.unit.refuse(.{ .origin = src, .what = "-- props:", .why = "its `-- props:` line does not parse" }))
         else
             null;
         // An inline component is the page's: its function is too.
@@ -432,7 +517,7 @@ const Gen = struct {
         // interpreter's `pass_through`): any other name is empty.
         var args: std.ArrayList(u8) = .empty;
         for (info.fields, 0..) |f, i| {
-            if (decl != null and !std.mem.eql(u8, f, "current_user")) {
+            if (decl != null) {
                 const bound = for (frame.bindings.items) |b| {
                     if (std.mem.eql(u8, b.name, f)) break true;
                 } else false;
@@ -482,7 +567,8 @@ const Gen = struct {
     fn callFunction(g: *Gen, out: *std.ArrayList(u8), info: *const FnInfo, vid: usize) Error!void {
         g.w_used = true;
         g.alc_used = true;
-        try out.print(g.alc, "try __f{d}({s}, alc, __S{d}(", .{ info.id, g.w, info.id });
+        g.r_used = true;
+        try out.print(g.alc, "try __f{d}({s}, alc, __r, __S{d}(", .{ info.id, g.w, info.id });
         for (info.fields, 0..) |_, i| try out.print(g.alc, "{s}@TypeOf(__v{d}_{d})", .{ if (i == 0) "" else ", ", vid, i });
         try out.appendSlice(g.alc, "){");
         for (info.fields, 0..) |f, i| try out.print(g.alc, " .{f} = __v{d}_{d},", .{ std.zig.fmtId(f), vid, i });
@@ -617,7 +703,7 @@ const Gen = struct {
         if (trimmed.len > 0 and trimmed[0] == '!') {
             return std.fmt.allocPrint(g.alc, "!({s})", .{try g.condition(trimmed[1..])});
         }
-        try refuseCall(expr);
+        try g.refuseCall(expr);
         // `resolveValue(ctx, expr)`: the expression as it is, spaces
         // included (a name with spaces around it is no name).
         if (!std.mem.eql(u8, expr, trimmed) or !isPath(expr)) return "false";
@@ -627,7 +713,7 @@ const Gen = struct {
 
     fn compare(g: *Gen, left: []const u8, right: []const u8) Error![]const u8 {
         if (std.mem.eql(u8, right, "null")) {
-            try refuseCall(left);
+            try g.refuseCall(left);
             if (!isPath(left)) return "true"; // no such name
             const r = try g.root(left);
             return std.fmt.allocPrint(g.alc, "E.isNull({s}, \"{f}\")", .{ r.handle, std.zig.fmtString(r.path) });
@@ -644,7 +730,7 @@ const Gen = struct {
             return std.fmt.allocPrint(g.alc, "E.lit(\"{f}\")", .{std.zig.fmtString(op[1 .. op.len - 1])});
         if (std.mem.eql(u8, op, "true") or std.mem.eql(u8, op, "false") or isNumber(op))
             return std.fmt.allocPrint(g.alc, "E.lit(\"{f}\")", .{std.zig.fmtString(op)});
-        try refuseCall(op);
+        try g.refuseCall(op);
         if (std.mem.indexOf(u8, op, ".len")) |dot| {
             const prefix = op[0..dot];
             if (prefix.len == 0 or !isPath(prefix)) return "E.lit(\"0\")";
@@ -656,13 +742,6 @@ const Gen = struct {
         return std.fmt.allocPrint(g.alc, "E.valueText({s}, \"{f}\")", .{ r.handle, std.zig.fmtString(r.path) });
     }
 };
-
-/// A condition that calls a function is an error at run time in the
-/// interpreter; such a template stays there.
-fn refuseCall(operand: []const u8) Unsupported!void {
-    const quoted = operand.len >= 2 and operand[0] == '"' and operand[operand.len - 1] == '"';
-    if (!quoted and std.mem.indexOfScalar(u8, operand, '(') != null) return error.Unsupported;
-}
 
 fn isNumber(text: []const u8) bool {
     const digits = if (text.len > 1 and (text[0] == '-' or text[0] == '+')) text[1..] else text;
@@ -676,15 +755,16 @@ fn isPath(expr: []const u8) bool {
     return true;
 }
 
-/// Appends to `out` a function `pub fn @"<name>"(w, data, alc) !void`
+/// Appends to `out` a function `pub fn @"<name>"(w, data, alc, req) !void`
 /// that renders template `src` (the app's other templates, in `unit`, are
 /// its components and layouts; their functions go to `unit.code`), and
-/// returns true; returns false (and appends nothing) when the template
-/// uses what Elroy does not compile.
-pub fn generate(unit: *Unit, out: *std.ArrayList(u8), name: []const u8, src: []const u8) std.mem.Allocator.Error!bool {
+/// returns `.compiled`; returns `.refused` with the reason (and appends
+/// nothing) when the template uses what Elroy does not compile.
+pub fn generate(unit: *Unit, out: *std.ArrayList(u8), name: []const u8, src: []const u8) std.mem.Allocator.Error!Outcome {
     const alc = unit.alc;
     const sources = unit.sources;
-    if (std.mem.startsWith(u8, std.mem.trimStart(u8, src, " \t\r\n"), "-- doc")) return false;
+    if (std.mem.startsWith(u8, std.mem.trimStart(u8, src, " \t\r\n"), "-- doc")) return .doc;
+    unit.refusal = null;
     var arena = std.heap.ArenaAllocator.init(alc);
     defer arena.deinit();
     const a = arena.allocator();
@@ -692,7 +772,7 @@ pub fn generate(unit: *Unit, out: *std.ArrayList(u8), name: []const u8, src: []c
     p.log_failure = false;
     const parsed = p.parse() catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return false,
+        else => return .{ .refused = .{ .origin = src, .what = "", .why = "does not parse" } },
     };
     var g: Gen = .{ .alc = a, .unit = unit, .sources = sources, .page_name = name, .origin = src };
 
@@ -721,13 +801,59 @@ pub fn generate(unit: *Unit, out: *std.ArrayList(u8), name: []const u8, src: []c
         g.nodes(&body, page.items);
     result catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.Unsupported => return false,
+        error.Unsupported => return .{ .refused = unit.refusal orelse .{ .origin = src, .what = "", .why = "not compiled" } },
     };
-    try out.print(alc, "pub fn {f}(w: *std.Io.Writer, data: anytype, alc: std.mem.Allocator) !void {{\n", .{std.zig.fmtId(name)});
-    if (!g.data_used) try out.appendSlice(alc, "_ = data;\n");
+    try out.print(alc, "pub fn {f}(w: *std.Io.Writer, data: anytype, alc: std.mem.Allocator, req: *const E.Request) !void {{\n", .{std.zig.fmtId(name)});
+    if (g.r_used)
+        try out.appendSlice(alc, "const __r = E.scope(&data, req);\n")
+    else
+        try out.appendSlice(alc, "_ = req;\n");
+    if (!g.data_used and !g.r_used) try out.appendSlice(alc, "_ = data;\n");
     if (!g.alc_used) try out.appendSlice(alc, "_ = alc;\n");
     if (!g.w_used) try out.appendSlice(alc, "_ = w;\n");
     try out.appendSlice(alc, body.items);
     try out.appendSlice(alc, "}\n");
-    return true;
+    return .compiled;
+}
+
+const testing = std.testing;
+
+test "generate: a page refused through its component names the component's line" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alc = arena.allocator();
+    const nav = "<nav>\n    if (count() > 1) { <b>in</b> }\n</nav>\n";
+    var sources: Sources = .{};
+    try sources.put(alc, "Nav", nav);
+    var unit = Unit.init(alc, &sources);
+    var out: std.ArrayList(u8) = .empty;
+
+    const outcome = try generate(&unit, &out, "home", "<Nav />\n<p>{ title }</p>\n");
+    const r = outcome.refused;
+    try testing.expectEqual(nav.ptr, r.origin.ptr);
+    try testing.expectEqualStrings("count()", r.what);
+    try testing.expectEqual(@as(usize, 2), r.line());
+
+    // The component's failure is remembered, with its reason.
+    const again = try generate(&unit, &out, "other", "<Nav />\n");
+    try testing.expectEqualStrings("count()", again.refused.what);
+
+    try testing.expect(try generate(&unit, &out, "about", "<p>{ title }</p>\n") == .compiled);
+    try testing.expect(try generate(&unit, &out, "readme", "-- doc\n# Hi\n") == .doc);
+}
+
+test "generate: what a template reads from the request compiles" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alc = arena.allocator();
+    var sources: Sources = .{};
+    try sources.put(alc, "Who", "if (current_user) { { current_user.name } }");
+    var unit = Unit.init(alc, &sources);
+    var out: std.ArrayList(u8) = .empty;
+
+    try testing.expect(try generate(&unit, &out, "a", "<p>{ t(\"hello\", name: title) }</p>") == .compiled);
+    try testing.expect(try generate(&unit, &out, "b", "<html lang=\"{ locale() }\"><Who /></html>") == .compiled);
+    const lit = (try generate(&unit, &out, "c", "<p>\n{ \"lit\" }</p>")).refused;
+    try testing.expectEqualStrings("\"lit\"", lit.what);
+    try testing.expectEqual(@as(usize, 2), lit.line());
 }

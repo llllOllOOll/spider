@@ -8,6 +8,7 @@ const std = @import("std");
 const spider = @import("spider");
 const fixtures = @import("src/render/elroy/fixtures.zig");
 const gen = @import("elroy_fixtures");
+const translations = spider.i18n.Translations(@import("translations_fixture"));
 
 const RawHtml = spider.RawHtml;
 const t = std.testing;
@@ -74,6 +75,15 @@ fn compiledName(name: []const u8) bool {
     return false;
 }
 
+/// What a request gives a view besides its data: no one signed in and no
+/// translations; a user and the translations in English; another user in
+/// Russian (other plural forms, and keys it lacks).
+const requests = [_]spider.elroy.Request{
+    .{},
+    .{ .current_user = .{ .id = "u1", .email = "ann@example.com", .name = "Ann <A>" }, .translator = .{ .catalogs = &translations.catalogs, .locale = 0 } },
+    .{ .current_user = .{ .id = "u2", .email = "", .name = "" }, .translator = .{ .catalogs = &translations.catalogs, .locale = 2 } },
+};
+
 test "Elroy: each fixture renders the same HTML as the interpreter" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
@@ -82,20 +92,41 @@ test "Elroy: each fixture renders the same HTML as the interpreter" {
 
     inline for (fixtures.cases) |c| {
         try t.expectEqual(c.compiles, compiledName(c.name));
-        if (c.compiles) {
+        if (c.compiles) for (&requests) |*req| {
             var tmpl = try spider.Template.initNamed(alc, c.src, c.name);
             tmpl.components = try componentMap(alc);
+            tmpl.globals = try spider.Template.userGlobals(alc, req.current_user);
+            tmpl.translator = req.translator;
             const want = try tmpl.render(data, alc);
 
             var aw: std.Io.Writer.Allocating = .init(alc);
-            try @field(gen, c.name)(&aw.writer, data, alc);
+            try @field(gen, c.name)(&aw.writer, data, alc, req);
             const got = aw.written();
             if (!std.mem.eql(u8, want, got)) {
                 std.debug.print("\nElroy parity, template \"{s}\":\n  interpreter: {s}\n  elroy:       {s}\n", .{ c.name, want, got });
                 return error.ElroyParity;
             }
-        }
+        };
     }
+}
+
+test "Elroy: a page's own current_user wins over the request's, as in the interpreter" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const alc = arena.allocator();
+    const data = .{ .books = &books, .current_user = .{ .id = "d1", .name = "from data" } };
+    const req = requests[1];
+    const src = comptime for (fixtures.cases) |c| {
+        if (std.mem.eql(u8, c.name, "current_user_in_components")) break c.src;
+    } else unreachable;
+    var tmpl = try spider.Template.initNamed(alc, src, "current_user_in_components");
+    tmpl.components = try componentMap(alc);
+    tmpl.globals = try spider.Template.userGlobals(alc, req.current_user);
+    const want = try tmpl.render(data, alc);
+    try t.expect(std.mem.indexOf(u8, want, "from data") != null);
+    var aw: std.Io.Writer.Allocating = .init(alc);
+    try gen.current_user_in_components(&aw.writer, data, alc, &req);
+    try t.expectEqualStrings(want, aw.written());
 }
 
 test "Elroy: anonymous struct data with comptime fields" {
@@ -107,6 +138,6 @@ test "Elroy: anonymous struct data with comptime fields" {
     var tmpl = try spider.Template.init(alc, fixtures.cases[1].src);
     const want = try tmpl.render(data, alc);
     var aw: std.Io.Writer.Allocating = .init(alc);
-    try gen.scalars(&aw.writer, data, alc);
+    try gen.scalars(&aw.writer, data, alc, &requests[0]);
     try t.expectEqualStrings(want, aw.written());
 }

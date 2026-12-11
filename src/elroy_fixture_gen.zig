@@ -25,7 +25,7 @@ pub fn main(init: std.process.Init) !void {
     while (it.next()) |v| try unit.addSource(v.*, try std.fmt.allocPrint(alc, "\"{f}\"", .{std.zig.fmtString(v.*)}));
     var compiled: std.ArrayList(u8) = .empty;
     for (fixtures.cases) |c| {
-        if (try codegen.generate(&unit, &out, c.name, c.src)) {
+        if (try codegen.generate(&unit, &out, c.name, c.src) == .compiled) {
             try compiled.print(alc, "    \"{s}\",\n", .{c.name});
         }
     }

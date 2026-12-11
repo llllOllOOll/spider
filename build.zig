@@ -120,14 +120,36 @@ pub fn devStep(b: *std.Build, tool: *std.Build.Step.Compile, exe: *std.Build.Ste
 ///     spider_build.addTemplates(b, spider_dep, "views");
 ///
 /// The generator runs on every build: it is quick, and a template edit has
-/// to reach the manifest `c.view` reads.
+/// to reach the manifest `c.view` reads. It lists the templates that render
+/// with the interpreter instead of the compiled code, and why
+/// (`addTemplatesWith` can make that an error).
 pub fn addTemplates(b: *std.Build, spider_dep: *std.Build.Dependency, dir: []const u8) void {
+    addTemplatesWith(b, spider_dep, .{ .dir = dir });
+}
+
+/// What `addTemplatesWith` takes.
+pub const TemplateOptions = struct {
+    /// The folder of templates, relative to the build root.
+    dir: []const u8,
+    /// Fail the build when a template is not compiled: it would render
+    /// with the interpreter in a release build (the same HTML, slower).
+    /// The build names each one, with the file and line that stopped it.
+    require_compiled: bool = false,
+};
+
+/// `addTemplates` with options:
+///
+///     // an app's build.zig
+///     @import("spider").addTemplatesWith(b, spider_dep, .{ .dir = "src", .require_compiled = true });
+pub fn addTemplatesWith(b: *std.Build, spider_dep: *std.Build.Dependency, options: TemplateOptions) void {
+    const dir = options.dir;
     const spider_mod = spider_dep.module("spider");
     const gen = b.addRunArtifact(spider_dep.artifact("generate-templates"));
     gen.has_side_effects = true;
     gen.addDirectoryArg(b.path(dir));
     const index = gen.addOutputFileArg("embedded_templates.zig");
     gen.addArg(dir); // how the check's messages name the files
+    if (options.require_compiled) gen.addArg("--require-compiled");
 
     // The generated file embeds each template by its path under `dir`, and
     // @embedFile only reaches files under the module's own directory: the
@@ -783,6 +805,10 @@ pub fn build(b: *std.Build) void {
         });
         const run_elroy_gen = b.addRunArtifact(elroy_fixture_gen);
         const elroy_fixtures_src = run_elroy_gen.addOutputFileArg("elroy_fixtures.zig");
+        const parity_translations_run = b.addRunArtifact(translations_tool);
+        parity_translations_run.addDirectoryArg(b.path("src/i18n/testdata/good"));
+        parity_translations_run.addArg("en");
+        const parity_translations = parity_translations_run.addOutputFileArg("spider_translations.zig");
         const elroy_parity = b.addTest(.{
             .root_module = b.createModule(.{
                 .root_source_file = b.path("elroy_parity_test.zig"),
@@ -794,10 +820,45 @@ pub fn build(b: *std.Build) void {
                         .root_source_file = elroy_fixtures_src,
                         .imports = &.{.{ .name = "spider", .module = mod }},
                     }) },
+                    // Translations the cases render with (en, pt-BR, ru).
+                    .{ .name = "translations_fixture", .module = b.createModule(.{ .root_source_file = parity_translations }) },
                 },
             }),
         });
         test_step.dependOn(&b.addRunArtifact(elroy_parity).step);
+    }
+
+    // generate-templates lists what Elroy left to the interpreter, by
+    // cause, and with --require-compiled ends the build.
+    {
+        const listed = b.addRunArtifact(gen_exe);
+        listed.addDirectoryArg(b.path("src/render/elroy/testdata/fallback"));
+        _ = listed.addOutputFileArg("embedded_templates.zig");
+        listed.addArg("views");
+        listed.expectStdErrMatch("(3 of 7 compiled by Elroy)");
+        listed.expectStdErrMatch("4 template(s) render with the interpreter (the same HTML, slower):\n" ++
+            "  views/Nav.html:2: `count()`: a condition that calls a function (an error in the interpreter too)\n" ++
+            "    Nav, app, home\n" ++
+            "  views/greeting.html:2: `ready()`: a condition that calls a function (an error in the interpreter too)\n" ++
+            "    greeting\n");
+        test_step.dependOn(&listed.step);
+
+        const required = b.addRunArtifact(gen_exe);
+        required.addDirectoryArg(b.path("src/render/elroy/testdata/fallback"));
+        _ = required.addOutputFileArg("embedded_templates.zig");
+        required.addArg("views");
+        required.addArg("--require-compiled");
+        required.expectExitCode(1);
+        required.expectStdErrMatch("error: 4 template(s) are not compiled by Elroy");
+        test_step.dependOn(&required.step);
+
+        const clean = b.addRunArtifact(gen_exe);
+        clean.addDirectoryArg(b.path("src/render/elroy/testdata/compiled"));
+        _ = clean.addOutputFileArg("embedded_templates.zig");
+        clean.addArg("views");
+        clean.addArg("--require-compiled");
+        clean.expectStdErrMatch("(2 of 2 compiled by Elroy)");
+        test_step.dependOn(&clean.step);
     }
 
     // generate-translations on real files: the output of the good ones read

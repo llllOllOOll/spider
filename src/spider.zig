@@ -303,6 +303,7 @@ pub fn deinitWsHub(allocator: std.mem.Allocator) void {
 // analysis of it, including its test blocks.
 test {
     _ = @import("version.zig");
+    _ = @import("render/elroy/codegen.zig");
     _ = @import("static_index.zig");
     _ = @import("internal/semver.zig");
     _ = @import("i18n/i18n.zig");

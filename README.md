@@ -894,8 +894,27 @@ What still renders with the interpreter, the same HTML:
 - `templates_strict` other than `.off` (its diagnostics run per request);
 - a page without `extends` that gets a default layout (decided per
   request: the route, htmx);
-- a template Elroy does not compile: one that reads `current_user`, a
-  condition that calls a function, a component that includes itself.
+- a template Elroy does not compile: a condition that calls a function, a
+  component that includes itself, a `{ }` that is not a name.
+
+`current_user`, `t(...)` and `locale()` compile: the compiled function gets
+the request's user and language as the interpreter does.
+
+The build lists the templates Elroy did not compile, each cause with its
+file and line and the templates it stops (a component Elroy cannot compile
+stops every page that uses it):
+
+```
+64 of 67 compiled by Elroy
+3 template(s) render with the interpreter (the same HTML, slower):
+  src/shared/components/Tree.html:1: includes itself
+    Tree, docs_index, docs_show
+```
+
+To make that an error, register the templates with
+`addTemplatesWith(b, spider_dep, .{ .dir = "src", .require_compiled = true })`
+instead of `addTemplates`. The other cases above are decided while the
+app runs, and the build cannot see them.
 
 `compiled_templates = false` in `spider.config.zig` turns it off.
 Components and layouts are compiled once, as functions every page calls,

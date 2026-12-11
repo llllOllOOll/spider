@@ -25,6 +25,8 @@ const Class = enum { string, html, boolean, number, object, list, opt, unsupport
 fn fieldClass(comptime F: type) Class {
     if (F == RawHtml) return .html;
     if (F == ?RawHtml) return .opt;
+    // `current_user`: an object, or no one signed in (Request).
+    if (F == ?template.User) return .opt;
     return switch (@typeInfo(F)) {
         .bool => .boolean,
         .int, .comptime_int, .float, .comptime_float => .number,
@@ -132,6 +134,7 @@ fn Result(comptime Root: type, comptime segs: []const Seg) type {
 fn Step(comptime H: type, comptime s: Seg) ?type {
     var cur: type = H;
     if (s.name.len > 0) {
+        if (optionalObject(cur)) |C| cur = C;
         if (handleClass(cur) != .object) return null;
         const S = @typeInfo(cur).pointer.child;
         if (@typeInfo(S) != .@"struct" or !@hasField(S, s.name)) return null;
@@ -144,6 +147,19 @@ fn Step(comptime H: type, comptime s: Seg) ?type {
         cur = Item(@typeInfo(cur).pointer.child);
     }
     return cur;
+}
+
+/// `?*const S` for a struct S (only `current_user` is one): the pointer
+/// type, which a field is read through when there is a value.
+fn optionalObject(comptime H: type) ?type {
+    const info = @typeInfo(H);
+    if (info != .optional) return null;
+    const C = info.optional.child;
+    const p = switch (@typeInfo(C)) {
+        .pointer => |p| p,
+        else => return null,
+    };
+    return if (p.size == .one and @typeInfo(p.child) == .@"struct") C else null;
 }
 
 /// The handle of a list item: a struct by pointer (RawHtml by value), a
@@ -163,6 +179,10 @@ pub fn lookup(root: anytype, comptime path: []const u8) Result(@TypeOf(root), se
 fn walk(comptime H: type, h: H, comptime segs: []const Seg) Result(H, segs) {
     if (segs.len == 0) return h;
     const s = segs[0];
+    if (comptime optionalObject(H)) |C| if (s.name.len > 0) {
+        const inner: C = h orelse return null;
+        return walk(C, inner, segs);
+    };
     const Next = Step(H, s).?;
     const Mid = if (s.name.len > 0) Norm(@FieldType(@typeInfo(H).pointer.child, s.name)) else H;
     const mid: Mid = if (s.name.len > 0) field(H, h, s.name) else h;
@@ -474,4 +494,63 @@ pub fn bind(r: anytype) Bind(@TypeOf(r)) {
 
 fn Bind(comptime R: type) type {
     return if (R == Missing) Missing else @typeInfo(R).optional.child;
+}
+
+// ── The request ──────────────────────────────────────────────────────────
+
+const i18n = @import("../../i18n/i18n.zig");
+
+/// One value given to `t(...)`: its name and text.
+pub const Arg = i18n.Arg;
+const template = @import("../template.zig");
+
+/// What a compiled template gets from the request besides its data, as
+/// the interpreter gets it (`Template.globals`, `Template.translator`):
+/// `current_user` (null when no one is signed in) and the translations.
+pub const Request = struct {
+    current_user: ?template.User = null,
+    translator: ?i18n.Translator = null,
+};
+
+/// What the generated functions pass down: where `current_user` is read
+/// (the data, when it has a field of that name: the interpreter's data
+/// wins over its globals; else the request) and the translator.
+pub fn Scope(comptime U: type) type {
+    return struct { user: U, translator: ?i18n.Translator };
+}
+
+fn UserRoot(comptime D: type) type {
+    const T = @typeInfo(D).pointer.child;
+    return if (@typeInfo(T) == .@"struct" and @hasField(T, "current_user")) D else *const Request;
+}
+
+/// The scope of a page: `data` is `&data`.
+pub fn scope(data: anytype, req: *const Request) Scope(UserRoot(@TypeOf(data))) {
+    const user = if (comptime UserRoot(@TypeOf(data)) == @TypeOf(data)) data else req;
+    return .{ .user = user, .translator = req.translator };
+}
+
+/// `{ t("key", name: value) }` (renderTranslation in render/renderer.zig):
+/// the key's text in the request's language with the values put in,
+/// escaped; the key itself when there are no translations or no such key.
+pub fn translate(w: *std.Io.Writer, alc: std.mem.Allocator, translator: ?i18n.Translator, comptime key: []const u8, args: []const i18n.Arg) !void {
+    const tr = translator orelse return escaped(w, key);
+    const index = tr.catalogs.find(key) orelse return escaped(w, key);
+    var count: ?u64 = null;
+    for (args) |a| {
+        if (std.mem.eql(u8, a.name, "count")) count = if (std.fmt.parseInt(i64, a.value, 10)) |n| @abs(n) else |_| null;
+    }
+    const plural = tr.catalogs.keys[index].plural;
+    var out: std.Io.Writer.Allocating = .init(alc);
+    defer out.deinit();
+    try i18n.format(&out.writer, tr.catalogs.textOf(tr.locale, index, if (plural) count else null), args);
+    try escaped(w, out.written());
+}
+
+/// `{ locale() }`: the app's helper of that name when it has one, else the
+/// request's language tag (nothing without translations).
+pub fn locale(w: *std.Io.Writer, alc: std.mem.Allocator, translator: ?i18n.Translator, args: []const []const u8) !void {
+    if (comptime hasDecl(@import("template_helpers"), "locale")) return call(w, alc, "locale", args);
+    if (args.len != 0) return;
+    if (translator) |tr| try w.writeAll(tr.catalogs.tags[tr.locale]);
 }

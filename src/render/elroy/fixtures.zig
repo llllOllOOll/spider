@@ -73,15 +73,20 @@ pub const cases = [_]Case{
     .{ .name = "helper_calls", .src = "<link href=\"{ asset_url(\"/css/app.css\") }\">{ asset_url(\"a\", \"b\") }{ no_such_helper(\"x\") }<p>{ title }</p>" },
     .{ .name = "conditional_attr", .src = "<input { disabled if (done) }{ \"on\" if (off) } class=\"{ \"active\" if (title == \"Piranesi\") }\">" },
     .{ .name = "layout_with_helper", .src = "extends \"layout_assets\"\n<p>{ title }</p>" },
+    // What a page reads from the request: rendered with no one signed in
+    // and no translations, then with a user and translations.
+    .{ .name = "current_user", .src = "if (current_user) { hi { current_user.name } <{ current_user.email }> [{ current_user }] } else { anon }[{ current_user.name ?? \"nobody\" }]if (current_user == null) { N }if (current_user.name == \"Ann <A>\") { match }" },
+    .{ .name = "current_user_in_components", .src = "<Who /><WhoDeclared label=\"x\" /><div>for (books) |b| { <Who /> }</div>" },
+    .{ .name = "current_user_in_layout", .src = "extends \"layout_user\"\n<p>{ title }</p>" },
+    .{ .name = "translation", .src = "<p>{ t(\"hello\", name: title) }|{ t(\"hello\", name: \"<b>\") }|{ t(\"footer\") }|{ t(\"nope\") }</p>" },
+    .{ .name = "translation_plural", .src = "<p>{ t(\"posts\", count: 1) }|{ t(\"posts\", count: zero) }|{ t(\"posts\", count: books.len) }|{ t(\"posts\", count: year) }|{ t(\"posts\", count: title) }</p>" },
+    .{ .name = "translation_in_loop", .src = "<ul>for (books) |b| { <li>{ t(\"hello\", name: b.title) }</li> }</ul>" },
+    .{ .name = "locale", .src = "<html lang=\"{ locale() }\">{ locale(\"x\") }</html>" },
+    .{ .name = "translation_in_component", .src = "<Hello /><Hello />" },
     // Left to the interpreter.
     .{ .name = "has_recursion", .src = "<Rec />", .compiles = false },
-    .{ .name = "has_current_user", .src = "if (current_user) { hi }", .compiles = false },
     .{ .name = "has_call_in_condition", .src = "if (len(books) > 1) { x }", .compiles = false },
     .{ .name = "has_expression", .src = "<p>{ \"lit\" }</p>", .compiles = false },
-    // The request's language is not given to a compiled template.
-    .{ .name = "has_translation", .src = "<p>{ t(\"hello\", name: title) }</p>", .compiles = false },
-    .{ .name = "has_locale", .src = "<html lang=\"{ locale() }\">", .compiles = false },
-    .{ .name = "has_translation_in_component", .src = "<Hello />", .compiles = false },
 };
 
 /// Components and layouts the cases call.
@@ -102,5 +107,8 @@ pub const components = [_]Case{
     .{ .name = "Menu", .src = "-- props: slot\n<ul class=\"menu\">{ slot }</ul>" },
     .{ .name = "Lines", .src = "<h1>{ year }</h1>\n{ slot }\n" },
     .{ .name = "Panel", .src = "<aside class=\"{ kind ?? \"info\" }\">{ slot }</aside>" },
-    .{ .name = "Hello", .src = "<b>{ t(\"hello\") }</b>" },
+    .{ .name = "Hello", .src = "<b>{ t(\"hello\", name: title) }</b>" },
+    .{ .name = "Who", .src = "<i>if (current_user) { { current_user.name } } else { guest }</i>" },
+    .{ .name = "WhoDeclared", .src = "-- props: label!\n<i>{ label }:{ current_user.id ?? \"none\" }</i>" },
+    .{ .name = "layout_user", .src = "<html><header>if (current_user) { { current_user.email } }</header><Who />{ slot }</html>" },
 };

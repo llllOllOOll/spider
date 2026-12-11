@@ -17,6 +17,7 @@ const Hub = @import("../ws/hub.zig").Hub;
 const Watchdog = @import("watchdog.zig").Watchdog;
 const RouteMeta = @import("../routing/router.zig").RouteMeta;
 const i18n = @import("../i18n/i18n.zig");
+const elroy_runtime = @import("../render/elroy/runtime.zig");
 
 const root = @import("root");
 // internal: whether the app's templates were chosen to be read from disk (build
@@ -562,7 +563,8 @@ pub const Ctx = struct {
             if (self.elroyFits(k, name)) {
                 self._last_template = name;
                 var out = try std.Io.Writer.Allocating.initCapacity(self.arena, 16 * 1024);
-                try @field(AppTemplates.elroy, k)(&out.writer, data, self.arena);
+                const req: elroy_runtime.Request = .{ .current_user = self.viewUser(), .translator = self.translator() };
+                try @field(AppTemplates.elroy, k)(&out.writer, data, self.arena, &req);
                 return htmlResponse(out.written(), opts);
             }
         }
@@ -795,21 +797,17 @@ pub const Ctx = struct {
     /// who is signed in without each handler passing it. Without a user
     /// the name is not there: `if (current_user) { ... } else { ... }`.
     fn viewGlobals(self: *Ctx) ![]const Template.Global {
-        // No user: `current_user` is declared and has no value, like a null
-        // optional (`if (current_user)` is false, and the template
-        // diagnostics know the name).
-        const id = self.userId() orelse {
-            const globals = try self.arena.alloc(Template.Global, 1);
-            globals[0] = .{ .name = "current_user", .value = .none };
-            return globals;
+        return Template.userGlobals(self.arena, self.viewUser());
+    }
+
+    /// `current_user` as templates read it; null when no one is signed in.
+    fn viewUser(self: *Ctx) ?template_mod.User {
+        const id = self.userId() orelse return null;
+        return .{
+            .id = id,
+            .email = self.params.get("_auth_email") orelse "",
+            .name = self.params.get("_auth_name") orelse "",
         };
-        var user: std.StringHashMapUnmanaged(template_mod.Value) = .empty;
-        try user.put(self.arena, "id", .{ .string = id });
-        try user.put(self.arena, "email", .{ .string = self.params.get("_auth_email") orelse "" });
-        try user.put(self.arena, "name", .{ .string = self.params.get("_auth_name") orelse "" });
-        const globals = try self.arena.alloc(Template.Global, 1);
-        globals[0] = .{ .name = "current_user", .value = .{ .object = user } };
-        return globals;
     }
 
     /// A template starting with `-- doc` is Markdown: rendered to HTML as is,
