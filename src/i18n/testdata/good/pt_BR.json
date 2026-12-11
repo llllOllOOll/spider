@@ -1,0 +1,6 @@
+{
+  "nav": { "home": "Home (pt-BR)", "posts": "Posts (pt-BR)" },
+  "hello": "Hello (pt-BR), {name}!",
+  "posts_one": "{count} post (pt-BR)",
+  "posts_other": "{count} posts (pt-BR)"
+}

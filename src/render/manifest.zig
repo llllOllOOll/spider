@@ -43,6 +43,15 @@ pub const Kind = enum {
     /// type), a component or a layout that does not exist. `path` holds the
     /// message; `c.view` fails with it.
     prop_problem,
+    /// Not a data path: `{ t("key", name: ...) }`. `path` is the key and
+    /// `values` the names given, joined by `,`; `c.view` checks them
+    /// against the app's translations.
+    translation,
+
+    /// Whether a use of this kind is not a path of the data.
+    pub fn notData(k: Kind) bool {
+        return k == .prop_problem or k == .translation;
+    }
 };
 
 // internal: one path a template reads.
@@ -95,7 +104,7 @@ pub const Analyzer = struct {
         if (layoutOf(text)) |layout| {
             if (try a.findLayout(text, layout)) |found| {
                 for (try a.summarize(found.name, found.text)) |u| {
-                    if (isSlotName(rootOf(u.path))) continue;
+                    if (!u.kind.notData() and isSlotName(rootOf(u.path))) continue;
                     try out.add(.{ .path = u.path, .line = 0, .kind = u.kind, .values = u.values, .optional = u.optional, .via = try a.chain(layout, u.via) });
                 }
             } else {
@@ -259,7 +268,7 @@ const Collect = struct {
 fn removeRoot(list: *std.ArrayList(Use), root: []const u8) void {
     var kept: usize = 0;
     for (list.items) |u| {
-        if (u.kind != .prop_problem and std.mem.eql(u8, rootOf(u.path), root)) continue;
+        if (!u.kind.notData() and std.mem.eql(u8, rootOf(u.path), root)) continue;
         list.items[kept] = u;
         kept += 1;
     }
@@ -318,8 +327,18 @@ const Walk = struct {
                 try w.nodes(n.body, &inner);
             },
             .component => |c| try w.component(c, scope),
+            .translate => |tr| try w.translation(tr.key, tr.args, scope),
             else => {},
         };
+    }
+
+    fn translation(w: *Walk, key: []const u8, args: []const ast.TranslateArg, scope: *const Scope) !void {
+        var names: std.ArrayList(u8) = .empty;
+        for (args, 0..) |arg, i| {
+            try names.print(w.a.alc, "{s}{s}", .{ if (i == 0) "" else ",", arg.name });
+            if (!arg.literal) _ = try w.expr(arg.value, .text, false, scope);
+        }
+        try w.out.add(.{ .path = key, .line = w.lineOf(key), .kind = .translation, .values = names.items, .optional = false, .via = "" });
     }
 
     fn component(w: *Walk, c: anytype, scope: *const Scope) !void {
@@ -371,9 +390,10 @@ const Walk = struct {
         else
             try w.a.summarize(f.name, f.text);
         for (summary) |u| {
-            if (u.kind == .prop_problem) {
-                // A call inside the component: its message, not a path.
-                try w.out.add(.{ .path = u.path, .line = call_line, .kind = u.kind, .optional = false, .via = try w.a.chain(c.name, u.via) });
+            if (u.kind.notData()) {
+                // A call inside the component: its message or its
+                // translation, not a path.
+                try w.out.add(.{ .path = u.path, .line = call_line, .kind = u.kind, .values = u.values, .optional = false, .via = try w.a.chain(c.name, u.via) });
                 continue;
             }
             const root = rootOf(u.path);
@@ -774,4 +794,21 @@ test "manifest: a call to a component that does not exist is a problem, at the c
     // What a component reads is reported at the line of the call.
     for (uses) |u| if (std.mem.eql(u8, u.path, "shelf_name")) try t.expectEqual(@as(usize, 4), u.line);
     try t.expect(has(uses, "shelf_name", .text));
+}
+
+test "manifest: a translation is its key and the names given; its values are data paths" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const sources = [_]Source{
+        .{ .name = "page", .text = "<h1>{ t(\"title\") }</h1>\nfor (books) |b| { <Row b=\"{ b }\" /> }" },
+        .{ .name = "Row", .text = "-- props: b!\n<li>{ t(\"by\", author: b.author, n: 2) }</li>" },
+    };
+    const uses = try analyzeOne(arena.allocator(), &sources, "page");
+    try t.expect(has(uses, "title", .translation));
+    try t.expect(has(uses, "by", .translation));
+    try t.expect(has(uses, "books[].author", .text));
+    for (uses) |u| {
+        if (std.mem.eql(u8, u.path, "by")) try t.expectEqualStrings("author,n", u.values);
+        if (std.mem.eql(u8, u.path, "title")) try t.expectEqual(@as(usize, 1), u.line);
+    }
 }

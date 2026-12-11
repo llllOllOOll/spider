@@ -164,6 +164,11 @@ src/core/
 src/version.zig       spider.version (= build.zig.zon, checked by version_check_tool.zig)
 src/routing/          router (trie + static map; RouteMeta), Group (defaults, use),
                       route_config.zig (the route config keys, checked at comptime)
+src/i18n/             translations (spider.i18n): i18n.zig (catalogs, compile-time
+                      checks of c.t), plural.zig (CLDR rules), negotiate.zig
+                      (?lang= / cookie / Accept-Language), source.zig (reads the
+                      JSON files for src/generate_translations.zig, the tool
+                      behind addTranslations; i18n_generator_test.zig runs it)
 src/render/           template engine: parser → AST → renderer; escaping, RawHtml
   elroy/              the template compiler: codegen.zig (emits a Zig function
                       per template, run by the template generator at build

@@ -906,6 +906,60 @@ templates both ways and fails on any difference in the HTML.
 
 ---
 
+## Translations
+
+An app in several languages keeps one JSON file per language in a folder,
+named by the language's tag, and names the folder and the default language
+in `build.zig`:
+
+```zig
+const spider_build = @import("spider");
+spider_build.addTranslations(b, spider_dep, .{ .dir = "locales", .default = "en" });
+```
+
+`locales/en.json`:
+
+```json
+{
+  "nav": { "home": "Home" },
+  "hello": "Hello, {name}!",
+  "posts_one": "{count} post",
+  "posts_other": "{count} posts"
+}
+```
+
+A new language is a new file (`locales/pt-BR.json`): the build finds it.
+Nested objects make dotted keys (`nav.home`); `{name}` is a value put in;
+a key with the plural forms of the Unicode CLDR as suffixes (`_zero`,
+`_one`, `_two`, `_few`, `_many`, `_other`) is a plural, and `count` picks
+the form by the language's rules (Brazilian Portuguese counts 0 as one,
+Russian has `few` and `many`, ...). Every key is in the default
+language's file; another file may lack some, which then show in the
+default language (the build lists them), and may not add keys, plurals or
+`{name}`s of its own (the build fails, naming the file and the key).
+
+Each request gets one of the app's languages: `?lang=` first, then the
+`lang` cookie, then the browser's `Accept-Language` (its weights honoured;
+`pt` and `pt-PT` reach `pt-BR`), then the default. `c.locale()` says which,
+`c.setLocale(tag)` chooses one (a user's profile).
+
+```zig
+const greeting = try c.t("hello", .{ .name = user.name });
+const total = try c.t("posts", .{ .count = posts.len });
+```
+
+```html
+<html lang="{ locale() }">
+<h1>{ t("hello", name: user.name) }</h1>
+<p>{ t("posts", count: posts.len) }</p>
+```
+
+A key the default language does not have, or values that are not the
+`{name}`s of its text, fail the build, in `c.t` and in a template under
+`c.view` alike. A template's translation is HTML-escaped, values and all.
+Outside a request (mail, jobs): `spider.i18n.text(alc, "pt-BR", "key", .{ ... })`;
+`spider.i18n.locales()` lists the app's languages.
+
 ## Database
 
 ### PostgreSQL (pure Zig)
@@ -1520,6 +1574,7 @@ src/
 ├── middlewares/            — gzip, https (forceHttps), vary (varyHtmx), dbg_*
 ├── modules/                — auth/ (HS256), rbac, errors, static, health, push,
 │                             logger, auth_marker, livereload (disabled)
+├── i18n/                   — translations: catalogs, plural rules, the request's language
 ├── render/                 — template engine (parser, ast, renderer, views) + zmd/;
 │                             elroy/ (compiled templates), manifest + check_view
 │                             (c.view), props_decl (`-- props:`)

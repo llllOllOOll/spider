@@ -78,6 +78,10 @@ pub const cases = [_]Case{
     .{ .name = "has_current_user", .src = "if (current_user) { hi }", .compiles = false },
     .{ .name = "has_call_in_condition", .src = "if (len(books) > 1) { x }", .compiles = false },
     .{ .name = "has_expression", .src = "<p>{ \"lit\" }</p>", .compiles = false },
+    // The request's language is not given to a compiled template.
+    .{ .name = "has_translation", .src = "<p>{ t(\"hello\", name: title) }</p>", .compiles = false },
+    .{ .name = "has_locale", .src = "<html lang=\"{ locale() }\">", .compiles = false },
+    .{ .name = "has_translation_in_component", .src = "<Hello />", .compiles = false },
 };
 
 /// Components and layouts the cases call.
@@ -98,4 +102,5 @@ pub const components = [_]Case{
     .{ .name = "Menu", .src = "-- props: slot\n<ul class=\"menu\">{ slot }</ul>" },
     .{ .name = "Lines", .src = "<h1>{ year }</h1>\n{ slot }\n" },
     .{ .name = "Panel", .src = "<aside class=\"{ kind ?? \"info\" }\">{ slot }</aside>" },
+    .{ .name = "Hello", .src = "<b>{ t(\"hello\") }</b>" },
 };

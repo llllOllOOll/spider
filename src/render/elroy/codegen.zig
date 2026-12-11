@@ -295,7 +295,11 @@ const Gen = struct {
             .component => |c| try g.component(out, c),
             // The renderer writes nothing for it.
             .slot => {},
+            // The request's language is not among what a compiled
+            // template is given: these render with the interpreter.
+            .translate => return error.Unsupported,
             .call => |c| {
+                if (std.mem.eql(u8, c.name, "locale")) return error.Unsupported;
                 g.w_used = true;
                 g.alc_used = true;
                 var args: std.ArrayList(u8) = .empty;

@@ -288,3 +288,35 @@ test "htmxRedirect: a header for a request htmx made, an ordinary redirect for a
 
     try std.testing.expectError(error.InvalidHeaderValue, posted.htmxRedirect("/x\r\nSet-Cookie: a=b"));
 }
+
+const i18n = @import("../i18n/i18n.zig");
+const test_catalogs = &i18n.Translations(@import("../i18n/test_source.zig")).catalogs;
+
+fn pickedLocale(target: []const u8, headers: []const [2][]const u8) !usize {
+    const alc = std.testing.allocator;
+    var ctx = try makeCtx(alc, headers);
+    defer ctx._headers.deinit(alc);
+    ctx.request.head.target = target;
+    const first = ctx.localeIndex(test_catalogs);
+    // Picked once: the second call gives the same.
+    try std.testing.expectEqual(first, ctx.localeIndex(test_catalogs));
+    return first;
+}
+
+test "localeIndex: ?lang=, then the lang cookie, then Accept-Language, then the default" {
+    try std.testing.expectEqual(@as(usize, 1), try pickedLocale("/?lang=pt", &.{.{ "Accept-Language", "en" }}));
+    try std.testing.expectEqual(@as(usize, 1), try pickedLocale("/", &.{ .{ "Cookie", "a=1; lang=pt-BR" }, .{ "Accept-Language", "en" } }));
+    try std.testing.expectEqual(@as(usize, 0), try pickedLocale("/?lang=en", &.{.{ "Cookie", "lang=pt-BR" }}));
+    try std.testing.expectEqual(@as(usize, 1), try pickedLocale("/", &.{.{ "Accept-Language", "de;q=1, pt-PT;q=0.8, en;q=0.5" }}));
+    try std.testing.expectEqual(@as(usize, 0), try pickedLocale("/?lang=xx", &.{.{ "Cookie", "lang=zz" }}));
+    try std.testing.expectEqual(@as(usize, 0), try pickedLocale("/", &.{}));
+}
+
+test "without translations: locale() is empty and setLocale knows no language" {
+    const alc = std.testing.allocator;
+    var ctx = try makeCtx(alc, &.{.{ "Accept-Language", "pt-BR" }});
+    defer ctx._headers.deinit(alc);
+    ctx.request.head.target = "/";
+    try std.testing.expectEqualStrings("", ctx.locale());
+    try std.testing.expectError(error.UnknownLocale, ctx.setLocale("pt-BR"));
+}

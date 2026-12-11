@@ -170,6 +170,39 @@ pub fn addStatic(b: *std.Build, spider_dep: *std.Build.Dependency, dir: []const 
     return &gen.step;
 }
 
+/// Where an app's translations are (`addTranslations`).
+pub const TranslationOptions = struct {
+    /// The folder of language files, relative to the build root: one
+    /// `<tag>.json` per language (`en.json`, `pt-BR.json`).
+    dir: []const u8 = "locales",
+    /// The language whose file has every key, and that a request gets when
+    /// it asks for none of the others.
+    default: []const u8,
+};
+
+/// The app's translations, for `c.t`, `{ t("key") }` in templates and
+/// `spider.i18n`: runs Spider's translations generator on every `*.json`
+/// directly in `options.dir` and hands the result to the `spider` module.
+/// A new language is a new file in the folder. The build fails, naming the
+/// file and the key, when a file is not valid, or another language has a
+/// key, a plural or a `{name}` the default language's file does not; a
+/// language that lacks keys of the default is reported and shows them in
+/// the default language.
+///
+///     // an app's build.zig
+///     const spider_build = @import("spider");
+///     spider_build.addTranslations(b, spider_dep, .{ .dir = "locales", .default = "en" });
+pub fn addTranslations(b: *std.Build, spider_dep: *std.Build.Dependency, options: TranslationOptions) void {
+    const gen = b.addRunArtifact(spider_dep.artifact("generate-translations"));
+    gen.has_side_effects = true;
+    gen.addDirectoryArg(b.path(options.dir));
+    gen.addArg(options.default);
+    const out = gen.addOutputFileArg("spider_translations.zig");
+    gen.addArg(options.dir); // how the messages name the files
+    watchSources(b, gen, options.dir, &.{".json"});
+    spider_dep.module("spider").addImport("spider_translations", b.createModule(.{ .root_source_file = out }));
+}
+
 /// The app's own migrations, embedded in the binary: a module whose `all`
 /// is a `[]const spider.Migration` with every `*.sql` file directly in `dir`
 /// (relative to the build root), sorted by name, each named after its file
@@ -497,6 +530,13 @@ pub fn build(b: *std.Build) void {
         \\
     );
     mod.addImport("spider_static", b.createModule(.{ .root_source_file = default_static_file }));
+    // Default spider_translations for apps that do not call addTranslations().
+    const default_translations_file = default_templates.add("spider_translations.zig",
+        \\// No translations: the app's build.zig did not call
+        \\// spider.addTranslations (see build.zig in Spider).
+        \\
+    );
+    mod.addImport("spider_translations", b.createModule(.{ .root_source_file = default_translations_file }));
 
     // spider CLI — `spider new <app_name>`
     const cli_exe = b.addExecutable(.{
@@ -529,6 +569,17 @@ pub fn build(b: *std.Build) void {
         }),
     });
     b.installArtifact(gen_exe);
+
+    // generate-translations — build tool behind addTranslations(), built
+    // for the machine that builds.
+    const translations_tool = b.addExecutable(.{
+        .name = "generate-translations",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/generate_translations.zig"),
+            .target = b.graph.host,
+        }),
+    });
+    b.installArtifact(translations_tool); // apps: spider_dep.artifact("generate-translations")
 
     // spider-static-index — build tool behind addStatic().
     const static_index_tool = b.addExecutable(.{
@@ -747,6 +798,46 @@ pub fn build(b: *std.Build) void {
             }),
         });
         test_step.dependOn(&b.addRunArtifact(elroy_parity).step);
+    }
+
+    // generate-translations on real files: the output of the good ones read
+    // back as an app's translations (i18n_generator_test.zig), and the build
+    // refused, with the file and the key, for the others.
+    {
+        const run_good = b.addRunArtifact(translations_tool);
+        run_good.addDirectoryArg(b.path("src/i18n/testdata/good"));
+        run_good.addArg("en");
+        const generated = run_good.addOutputFileArg("spider_translations.zig");
+        run_good.addArg("locales");
+        run_good.expectStdErrMatch("locales/ru.json has no text for 4 key(s) of locales/en.json, shown in en: footer hello nav.home nav.posts");
+        const generator_test = b.addTest(.{
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("i18n_generator_test.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{
+                    .{ .name = "spider", .module = mod },
+                    .{ .name = "translations_fixture", .module = b.createModule(.{ .root_source_file = generated }) },
+                },
+            }),
+        });
+        test_step.dependOn(&b.addRunArtifact(generator_test).step);
+
+        const refused = [_]struct { dir: []const u8, says: []const u8 }{
+            .{ .dir = "unknown_key", .says = "locales/pt-BR.json: \"helo\" is not in locales/en.json (the default language)" },
+            .{ .dir = "unknown_key", .says = "locales/pt-BR.json: \"hello\" uses {nme}, which locales/en.json does not give it" },
+            .{ .dir = "bad_name", .says = "locales/english.json: the file name is not a language tag" },
+        };
+        for (refused) |r| {
+            const run_bad = b.addRunArtifact(translations_tool);
+            run_bad.addDirectoryArg(b.path(b.fmt("src/i18n/testdata/{s}", .{r.dir})));
+            run_bad.addArg("en");
+            _ = run_bad.addOutputFileArg("spider_translations.zig");
+            run_bad.addArg("locales");
+            run_bad.expectExitCode(1);
+            run_bad.expectStdErrMatch(r.says);
+            test_step.dependOn(&run_bad.step);
+        }
     }
 
     // test-pacman — the HTTP client's own tests (modules/pacman). Most of

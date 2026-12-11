@@ -1,5 +1,5 @@
 //! Internal: the nodes of a parsed template (text, interpolation, if, for,
-//! component, slot, helper call) and how to free them.
+//! component, slot, helper call, translation) and how to free them.
 
 const std = @import("std");
 
@@ -59,6 +59,21 @@ pub const Node = union(enum) {
         name: []const u8,
         args: [][]const u8,
     },
+    /// `{ t("key", name: user.name, count: 3) }`: the text of `key` in the
+    /// request's language (i18n/i18n.zig), with the values put in.
+    translate: struct {
+        key: []const u8,
+        args: []TranslateArg,
+    },
+};
+
+/// One value given to `t("key", ...)`: `name: value`.
+pub const TranslateArg = struct {
+    name: []const u8,
+    /// A data path (`user.name`), or the text of a literal.
+    value: []const u8,
+    /// `"text"` or a number, not looked up.
+    literal: bool,
 };
 
 pub fn freeProp(prop: Prop, alc: std.mem.Allocator) void {
@@ -102,6 +117,14 @@ pub fn freeNode(node: Node, alc: std.mem.Allocator) void {
             alc.free(c.name);
             for (c.args) |a| alc.free(a);
             alc.free(c.args);
+        },
+        .translate => |tr| {
+            alc.free(tr.key);
+            for (tr.args) |a| {
+                alc.free(a.name);
+                alc.free(a.value);
+            }
+            alc.free(tr.args);
         },
     }
 }

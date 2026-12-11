@@ -532,6 +532,25 @@ used.
 
 ### Added
 
+- **Translations: an app in several languages.** One JSON file per
+  language in a folder (`locales/en.json`, `locales/pt-BR.json`), named in
+  `build.zig` with `spider_build.addTranslations(b, spider_dep, .{ .dir =
+  "locales", .default = "en" })`; a new language is a new file. Nested
+  objects make dotted keys, `{name}` puts a value in, and keys ending in a
+  CLDR plural form (`_one`, `_other`, ...) make a plural whose form `count`
+  picks by the language's rules. Each request gets a language from
+  `?lang=`, then the `lang` cookie, then `Accept-Language` (weights
+  honoured, `pt` reaching `pt-BR`), then the default: `c.locale()`,
+  `c.setLocale(tag)`. Handlers write `c.t("hello", .{ .name = n })`,
+  templates `{ t("hello", name: user.name) }` and `<html lang="{ locale() }">`,
+  mail and jobs `spider.i18n.text(alc, tag, key, args)`. A key the default
+  language's file does not have, or values that are not the `{name}`s of
+  its text, fail the build (in templates under `c.view`); a language file
+  with a key, a plural or a `{name}` the default does not have fails it
+  too, naming the file and the key; keys a language lacks are listed by the
+  build and show in the default language. Templates that translate render
+  with the interpreter, not Elroy.
+
 - **Stream routes: a live picture (a camera, a screen) on a page.**
   `stream(path, handler, config)`, on the server and on a group, sends
   frames one after the other as they are, with no re-encoding

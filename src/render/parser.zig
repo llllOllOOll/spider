@@ -3,6 +3,7 @@
 //! inline.
 
 const std = @import("std");
+const translate_call = @import("translate_call.zig");
 const props_decl = @import("props_decl.zig");
 const builtin = @import("builtin");
 const ast = @import("ast.zig");
@@ -565,7 +566,7 @@ pub fn skipWhitespace(template: []const u8, pos: *usize) void {
 // Parses one complete if/else-if*/else? chain from str[pos.*..].
 // On entry pos.* points at "if (". On return pos.* is past the chain.
 // Handles arbitrary-depth else if chains via recursion.
-pub const ParseError = error{ BadComponentTag, UnclosedParen, ExpectedBrace, UnclosedBrace, UnclosedInterpolation, UnclosedCapture, ExpectedCapture, InvalidPropsHeader } || std.mem.Allocator.Error;
+pub const ParseError = error{ BadComponentTag, UnclosedParen, ExpectedBrace, UnclosedBrace, UnclosedInterpolation, UnclosedCapture, ExpectedCapture, InvalidPropsHeader, BadTranslateCall } || std.mem.Allocator.Error;
 
 pub fn parseIfNode(alc: std.mem.Allocator, str: []const u8, pos: *usize) ParseError!Node {
     const at = str[pos.*..];
@@ -644,6 +645,12 @@ pub fn exprNode(alc: std.mem.Allocator, expr_raw: []const u8) ParseError!Node {
         var sub_pos: usize = 0;
         return parseIfNode(alc, trimmed_expr, &sub_pos);
     }
+
+    const translation = translate_call.parse(alc, trimmed_expr) catch |err| switch (err) {
+        error.BadTranslateCall => return fail(.translate_call, trimmed_expr),
+        else => |e| return e,
+    };
+    if (translation) |node| return node;
 
     if (try tryParseCall(alc, trimmed_expr)) |call_node| {
         return call_node;
@@ -857,6 +864,7 @@ pub const Kind = enum {
     expected_capture,
     unclosed_capture,
     props_header,
+    translate_call,
 };
 
 // The last syntax error on this thread: what, and the text from where the
@@ -878,6 +886,7 @@ pub fn fail(kind: Kind, at: []const u8) ParseError {
         .expected_capture => error.ExpectedCapture,
         .unclosed_capture => error.UnclosedCapture,
         .props_header => error.InvalidPropsHeader,
+        .translate_call => error.BadTranslateCall,
     };
 }
 
@@ -936,6 +945,12 @@ pub fn failure(alc: std.mem.Allocator, source: []const u8) !?Failure {
         .unclosed_paren => .{ .line = line, .snippet = rest, .message = "the `(` of this `if` or `for` is never closed", .fix = "close the condition with `)`" },
         .expected_capture => .{ .line = line, .snippet = rest, .message = "`for (...)` needs a name for each item", .fix = "for (items) |item| { ... }" },
         .unclosed_capture => .{ .line = line, .snippet = rest, .message = "the item name of this `for` is not closed with `|`", .fix = "for (items) |item| { ... }" },
+        .translate_call => .{
+            .line = line,
+            .snippet = if (in_source) try std.fmt.allocPrint(alc, "{{ {s} }}", .{last_at}) else "",
+            .message = "this translation is not `t(\"key\")` with `name: value` after it",
+            .fix = "{ t(\"nav.home\") }, { t(\"hello\", name: user.name) }, { t(\"items\", count: posts.len) }  (a value is a name, \"text\" or a number)",
+        },
         .props_header => .{ .line = line, .snippet = rest, .message = "this `-- props:` line does not declare props the way Spider reads them", .fix = "-- props: name!, title, year: int, done: bool = false, size = \"md\"  (`!` required; types string, int, bool or a list of values, `small|large`; a default must fit its type; `...attrs` at the end takes extra attributes)" },
     };
 }

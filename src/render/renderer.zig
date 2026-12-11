@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const assets = @import("assets.zig");
+const i18n = @import("../i18n/i18n.zig");
 const builtin = @import("builtin");
 const ast = @import("ast.zig");
 const ctx_mod = @import("context.zig");
@@ -62,6 +63,9 @@ pub const RenderState = struct {
     /// Component name -> its `-- props:` declaration (null: none), read
     /// once per render when the parsed-template cache does not have it.
     decls: std.StringHashMapUnmanaged(?props_decl.Decl) = .{},
+    /// The app's translations and the request's language, for
+    /// `{ t("key") }` and `{ locale() }`; null without translations.
+    translator: ?i18n.Translator = null,
 
     pub fn init(components: ?std.StringHashMapUnmanaged([]const u8), base: ?*const embedded.Map) RenderState {
         return .{ .components = components, .base = base };
@@ -364,8 +368,53 @@ pub fn renderNode(node: Node, ctx: *Context, alc: std.mem.Allocator, result: *st
                 defer alc.free(v);
                 try result.appendSlice(alc, v);
             }
+            // The request's language (`<html lang="{ locale() }">`): a tag
+            // of the app's own files, nothing to escape.
+            if (!found and std.mem.eql(u8, call.name, "locale") and call.args.len == 0) {
+                if (state.translator) |tr| try result.appendSlice(alc, tr.catalogs.tags[tr.locale]);
+            }
         },
+        .translate => |tr| try renderTranslation(tr.key, tr.args, ctx, alc, result, state),
     }
+}
+
+/// `{ t("key", name: value) }`: the key's text in the request's language
+/// with the values put in, HTML-escaped as a whole. Without translations,
+/// or for a key they do not have, the key itself (and a line of the
+/// template diagnostics).
+fn renderTranslation(key: []const u8, args: []const ast.TranslateArg, ctx: *Context, alc: std.mem.Allocator, result: *std.ArrayList(u8), state: *RenderState) !void {
+    const tr = state.translator orelse return keyAsText(key, alc, result, state);
+    const index = tr.catalogs.find(key) orelse return keyAsText(key, alc, result, state);
+    var scratch: std.heap.ArenaAllocator = .init(alc);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    const values = try a.alloc(i18n.Arg, args.len);
+    var count: ?u64 = null;
+    for (args, values) |arg, *value| {
+        const text = if (arg.literal) arg.value else text: {
+            if (resolveValue(ctx, arg.value) == null and lenOf(ctx, arg.value) == null and undeclared(ctx, arg.value))
+                try state.notFound(alc, "name", arg.value);
+            break :text try resolveLen(ctx, arg.value, a);
+        };
+        value.* = .{ .name = arg.name, .value = text };
+        if (std.mem.eql(u8, arg.name, "count")) count = countOf(text);
+    }
+    const plural = tr.catalogs.keys[index].plural;
+    var out: std.Io.Writer.Allocating = .init(a);
+    try i18n.format(&out.writer, tr.catalogs.textOf(tr.locale, index, if (plural) count else null), values);
+    try appendEscaped(alc, result, out.written());
+}
+
+fn keyAsText(key: []const u8, alc: std.mem.Allocator, result: *std.ArrayList(u8), state: *RenderState) !void {
+    try state.notFound(alc, "translation", key);
+    try appendEscaped(alc, result, key);
+}
+
+/// A count as the plural rules take it: its size, whatever its sign; null
+/// when it is not a whole number (the text's `other` form is used).
+fn countOf(text: []const u8) ?u64 {
+    const n = std.fmt.parseInt(i64, text, 10) catch return null;
+    return @abs(n);
 }
 
 /// The value of a prop of a component call, read in the caller. The caller

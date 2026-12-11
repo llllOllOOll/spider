@@ -1749,3 +1749,55 @@ test "a field that points to a struct renders the struct's fields" {
     defer std.testing.allocator.free(out);
     try std.testing.expectEqualStrings("<p>Piranesi 2020</p>", out);
 }
+
+const i18n = @import("../i18n/i18n.zig");
+const test_catalogs = &i18n.Translations(@import("../i18n/test_source.zig")).catalogs;
+
+/// `src` rendered with `data` for a request in the test catalogs'
+/// language `locale` (0 English, 1 Brazilian Portuguese); null: no
+/// translations.
+fn renderIn(src: []const u8, data: anytype, locale: ?usize) ![]const u8 {
+    const alc = std.testing.allocator;
+    var tmpl = try Template.init(alc, src);
+    defer tmpl.deinit();
+    if (locale) |l| tmpl.translator = .{ .catalogs = test_catalogs, .locale = l };
+    return tmpl.render(data, alc);
+}
+
+fn expectRendered(want: []const u8, src: []const u8, data: anytype, locale: ?usize) !void {
+    const out = try renderIn(src, data, locale);
+    defer std.testing.allocator.free(out);
+    try std.testing.expectEqualStrings(want, out);
+}
+
+test "t(): the key's text in the request's language, its values put in and escaped" {
+    const src = "<p>{ t(\"hello\", name: user.name) }</p>";
+    const data = .{ .user = .{ .name = "<Ann>" } };
+    try expectRendered("<p>Hello, &lt;Ann&gt;!</p>", src, data, 0);
+    try expectRendered("<p>Hello (pt-BR), &lt;Ann&gt;!</p>", src, data, 1);
+    try expectRendered("Hello (pt-BR), Bea!", "{ t(\"hello\", name: \"Bea\") }", .{}, 1);
+}
+
+test "t(): a plural takes the form its count picks in the language" {
+    const src = "{ t(\"items\", count: items.len) }";
+    try expectRendered("1 item", src, .{ .items = &[_]u8{1} }, 0);
+    try expectRendered("0 items", src, .{ .items = &[_]u8{} }, 0);
+    try expectRendered("0 item (pt-BR)", src, .{ .items = &[_]u8{} }, 1);
+    try expectRendered("3 items (pt-BR)", "{ t(\"items\", count: 3) }", .{}, 1);
+    try expectRendered("2 items (pt-BR)", "{ t(\"items\", count: n) }", .{ .n = 2 }, 1);
+}
+
+test "t(): a key the language lacks comes in the default language; an unknown key as itself" {
+    try expectRendered("Bye", "{ t(\"bye\") }", .{}, 1);
+    try expectRendered("nav.none", "{ t(\"nav.none\") }", .{}, 1);
+    try expectRendered("hello", "{ t(\"hello\") }", .{}, null);
+}
+
+test "locale(): the request's language, nothing without translations" {
+    try expectRendered("<html lang=\"pt-BR\">", "<html lang=\"{ locale() }\">", .{}, 1);
+    try expectRendered("<html lang=\"\">", "<html lang=\"{ locale() }\">", .{}, null);
+}
+
+test "a t() that does not read is a syntax error" {
+    try std.testing.expectError(error.BadTranslateCall, Template.init(std.testing.allocator, "{ t(hello) }"));
+}

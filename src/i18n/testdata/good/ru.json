@@ -1,0 +1,6 @@
+{
+  "posts_one": "{count} post (ru one)",
+  "posts_few": "{count} posts (ru few)",
+  "posts_many": "{count} posts (ru many)",
+  "posts_other": "{count} posts (ru other)"
+}

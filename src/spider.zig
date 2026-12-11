@@ -138,6 +138,9 @@ pub const push = @import("modules/push.zig");
 /// Sending mail through a provider's HTTP API (Brevo, Resend, Postmark) —
 /// see modules/mail/mail.zig.
 pub const mail = @import("modules/mail/mail.zig");
+/// Translations: the app's texts per language and each request's language
+/// (`c.t`, `{ t("key") }`, `spider.i18n.text`; see i18n/i18n.zig).
+pub const i18n = @import("i18n/i18n.zig");
 /// Middleware that logs one line per request: `server.use(spider.logger)`.
 pub const logger = @import("modules/logger.zig").middleware;
 /// Request logger with options (quiet paths, stream opens) — see modules/logger.zig.
@@ -302,6 +305,8 @@ test {
     _ = @import("version.zig");
     _ = @import("static_index.zig");
     _ = @import("internal/semver.zig");
+    _ = @import("i18n/i18n.zig");
+    _ = @import("i18n/source.zig");
     _ = @import("core/migration.zig");
     _ = @import("core/module.zig");
     _ = @import("core/modules_test.zig");

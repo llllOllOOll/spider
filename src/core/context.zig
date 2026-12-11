@@ -16,6 +16,7 @@ const template_names = @import("../render/template_name.zig");
 const Hub = @import("../ws/hub.zig").Hub;
 const Watchdog = @import("watchdog.zig").Watchdog;
 const RouteMeta = @import("../routing/router.zig").RouteMeta;
+const i18n = @import("../i18n/i18n.zig");
 
 const root = @import("root");
 // internal: whether the app's templates were chosen to be read from disk (build
@@ -286,6 +287,66 @@ pub const Ctx = struct {
     /// The server is running under `spider dev` (modules/dev_reload.zig).
     _dev_reload: bool = false,
     _loaded_type: ?*const anyopaque = null,
+    /// The request's language, an index of the app's languages, once
+    /// picked (see locale()).
+    _locale: ?usize = null,
+
+    /// The request's language: one of the app's (`spider.i18n.locales()`),
+    /// picked once per request from `?lang=`, then the `lang` cookie, then
+    /// the browser's Accept-Language (its weights honoured; `pt` and
+    /// `pt-PT` reach `pt-BR` when that is what the app has), then the
+    /// app's default language. `setLocale` sets it instead. "" when the
+    /// app has no translations (`spider.addTranslations` in build.zig).
+    ///
+    /// ```zig
+    /// // a language menu: remember the choice for the next requests
+    /// const opts = try c.withCookie("lang", c.locale(), .{ .path = "/", .max_age = 31_536_000 });
+    /// ```
+    pub fn locale(self: *Ctx) []const u8 {
+        const tags = i18n.app_catalogs.tags;
+        if (tags.len == 0) return "";
+        return tags[self.localeIndex(i18n.app_catalogs)];
+    }
+
+    /// Sets the request's language (from a user's profile, say) to the
+    /// app's language `tag` names, matched as `?lang=` is.
+    /// `error.UnknownLocale` when the app has no such language.
+    pub fn setLocale(self: *Ctx, tag: []const u8) !void {
+        self._locale = i18n.app_catalogs.match(tag) orelse return error.UnknownLocale;
+    }
+
+    /// The text of translation `key` in the request's language (`locale()`),
+    /// with `args`' fields put in its `{name}`s, allocated in `c.arena`. A
+    /// key the language lacks comes in the default language. For a plural
+    /// (`items_one`, `items_other` in the file), `.count` picks the form
+    /// by the language's rules.
+    ///
+    /// The key and the fields are checked when the app compiles: a key the
+    /// default language's file does not have, a `{name}` its text has and
+    /// `args` lacks, or a field its text does not use fail the build.
+    ///
+    /// ```zig
+    /// const greeting = try c.t("hello", .{ .name = user.name });
+    /// const total = try c.t("items", .{ .count = items.len });
+    /// ```
+    pub fn t(self: *Ctx, comptime key: []const u8, args: anytype) ![]const u8 {
+        return i18n.translateIn(self.arena, self.localeIndex(i18n.app_catalogs), key, args);
+    }
+
+    // internal: the request's language in `catalogs`, picked on the first
+    // call (locale(), t(), a view); the template tests pass their own.
+    pub fn localeIndex(self: *Ctx, catalogs: *const i18n.Catalogs) usize {
+        if (self._locale) |i| return i;
+        const i = if (catalogs.tags.len == 0) 0 else catalogs.pick(self.query("lang"), self.cookie("lang"), self.header("Accept-Language"));
+        self._locale = i;
+        return i;
+    }
+
+    // internal: what a view's `{ t("key") }` reads; null without translations.
+    fn translator(self: *Ctx) ?i18n.Translator {
+        if (!i18n.enabled) return null;
+        return .{ .catalogs = i18n.app_catalogs, .locale = self.localeIndex(i18n.app_catalogs) };
+    }
 
     /// Id correlating every log line and the response of this request: the
     /// incoming `X-Request-Id` when it looks sane (e.g. set by a proxy: 1 to
@@ -438,8 +499,8 @@ pub const Ctx = struct {
         const opts = try self.owned(opts_in);
         switch (try self.prepareView(name, opts)) {
             .done => |resp| return resp,
-            .template => |t| {
-                var tmpl = t;
+            .template => |prepared| {
+                var tmpl = prepared;
                 defer tmpl.deinit();
                 tmpl.default_layout = self.defaultLayout(&tmpl);
                 return htmlResponse(try tmpl.render(data, self.arena), opts);
@@ -594,8 +655,8 @@ pub const Ctx = struct {
         const opts = try self.owned(opts_in);
         switch (try self.prepareView(template_name, opts)) {
             .done => |resp| return resp,
-            .template => |t| {
-                var tmpl = t;
+            .template => |prepared| {
+                var tmpl = prepared;
                 defer tmpl.deinit();
                 return htmlResponse(try tmpl.renderFragment(component_name, data, self.arena), opts);
             },
@@ -672,6 +733,7 @@ pub const Ctx = struct {
         };
         tmpl.base_components = map;
         tmpl.globals = try self.viewGlobals();
+        tmpl.translator = self.translator();
         return .{ .template = tmpl };
     }
 
@@ -724,6 +786,7 @@ pub const Ctx = struct {
         tmpl.strict = vc.strict;
         tmpl.components = components;
         tmpl.globals = try self.viewGlobals();
+        tmpl.translator = self.translator();
         return .{ .template = tmpl };
     }
 

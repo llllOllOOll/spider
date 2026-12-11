@@ -1,0 +1,7 @@
+{
+  "nav": { "home": "Home", "posts": "Posts" },
+  "hello": "Hello, {name}!",
+  "posts_one": "{count} post",
+  "posts_other": "{count} posts",
+  "footer": "Made with care"
+}

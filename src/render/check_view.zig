@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const RawHtml = @import("context.zig").RawHtml;
+const i18n = @import("../i18n/i18n.zig");
 
 const Class = enum { string, html, boolean, number, object, list, unsupported };
 
@@ -135,7 +136,7 @@ fn problemsAs(comptime Data: type, comptime label: []const u8, comptime file: []
             said = said ++ .{.{ u[1], msg }};
             // A field that is not there: once, where it is first read, not
             // again for each of its uses (`books`, `books.len`, `books[].id`).
-            if (if (u[2] == .prop_problem) null else missingField(Data, u[0])) |key| {
+            if (if (u[2] == .prop_problem or u[2] == .translation) null else missingField(Data, u[0])) |key| {
                 const seen = for (missing) |m| {
                     if (std.mem.eql(u8, m, key)) break true;
                 } else false;
@@ -182,6 +183,38 @@ fn missingField(comptime Data: type, comptime path: []const u8) ?[]const u8 {
     return null;
 }
 
+/// What is wrong with `{ t("key", ...) }` given the names `given` (joined
+/// by `,`): a key the default language's file does not have, or values
+/// that are not the names its text refers to. Null when it fits.
+fn translationProblem(comptime catalogs: *const i18n.Catalogs, comptime key: []const u8, comptime given: []const u8) ?[]const u8 {
+    const call = "`t(\"" ++ key ++ "\")`: ";
+    if (catalogs.tags.len == 0) return call ++ "the app has no translations; add `spider_build.addTranslations(b, spider_dep, .{ .dir = \"locales\", .default = \"en\" })` to build.zig";
+    const k = catalogs.find(key) orelse return call ++ "no such key in " ++ catalogs.source_file;
+    const wanted = catalogs.keys[k].placeholders;
+    var names: []const []const u8 = &.{};
+    if (given.len > 0) {
+        var it = std.mem.splitScalar(u8, given, ',');
+        while (it.next()) |n| names = names ++ .{n};
+    }
+    for (wanted) |p| {
+        for (names) |n| {
+            if (std.mem.eql(u8, n, p)) break;
+        } else return call ++ "needs `" ++ p ++ ": ...` (its text has {" ++ p ++ "})";
+    }
+    for (names) |n| {
+        for (wanted) |p| {
+            if (std.mem.eql(u8, n, p)) break;
+        } else return call ++ "`" ++ n ++ "` is not in its text" ++ (if (wanted.len == 0) "" else " (it has: " ++ joined(wanted) ++ ")");
+    }
+    return null;
+}
+
+fn joined(comptime names: []const []const u8) []const u8 {
+    var out: []const u8 = "";
+    for (names, 0..) |n, i| out = out ++ (if (i == 0) "" else ", ") ++ "{" ++ n ++ "}";
+    return out;
+}
+
 /// "Card>Badge" as "Card> > <Badge", so the message reads `<Card> > <Badge>`.
 fn chainText(comptime via: []const u8) []const u8 {
     var out: []const u8 = "";
@@ -215,6 +248,7 @@ fn useProblem(comptime Data: type, comptime path: []const u8, comptime kind: any
     // A call that does not fit its component's `-- props:` line: `path` is
     // the message, whatever the data.
     if (kind == .prop_problem) return where ++ path;
+    if (kind == .translation) return translationProblem(i18n.app_catalogs, path, values);
     var T: type = Data;
     var it = std.mem.splitScalar(u8, path, '.');
     var walked: []const u8 = "";
@@ -369,4 +403,17 @@ test "check: a view with hundreds of problems still gets its message" {
     };
     const msg = comptime problemsAs(Data, "view \"books/index\"", "views/books/index.html", uses) orelse return error.NoProblem;
     try std.testing.expect(std.mem.indexOf(u8, msg, "views/books/index.html:400: view \"books/index\" (in <Card> > <Row>): `missing_399`") != null);
+}
+
+const test_catalogs = &i18n.Translations(@import("../i18n/test_source.zig")).catalogs;
+
+test "a translation: the key, and the values its text refers to" {
+    comptime {
+        try std.testing.expectEqual(@as(?[]const u8, null), translationProblem(test_catalogs, "hello", "name"));
+        try std.testing.expectEqual(@as(?[]const u8, null), translationProblem(test_catalogs, "bye", ""));
+        try std.testing.expectEqualStrings("`t(\"helo\")`: no such key in locales/en.json", translationProblem(test_catalogs, "helo", "").?);
+        try std.testing.expectEqualStrings("`t(\"hello\")`: needs `name: ...` (its text has {name})", translationProblem(test_catalogs, "hello", "").?);
+        try std.testing.expectEqualStrings("`t(\"items\")`: `n` is not in its text (it has: {count})", translationProblem(test_catalogs, "items", "count,n").?);
+        try std.testing.expect(std.mem.indexOf(u8, translationProblem(&i18n.Translations(struct {}).catalogs, "x", "").?, "no translations") != null);
+    }
 }

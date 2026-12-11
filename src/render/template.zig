@@ -20,6 +20,7 @@ const dupeValue = ctx_mod.dupeValue;
 const Parser = parser_mod.Parser;
 const renderNode = renderer_mod.renderNode;
 const RenderState = renderer_mod.RenderState;
+const i18n = @import("../i18n/i18n.zig");
 const parsed_cache = @import("parsed_cache.zig");
 /// What a template does with a name it cannot find (see `Template.strict`).
 pub const Strictness = renderer_mod.Strictness;
@@ -90,6 +91,10 @@ pub const Template = struct {
     /// (Ctx.view() passes `current_user` here). A name the data has too
     /// keeps the data's value. Not copied or freed here.
     globals: []const Global = &.{},
+
+    /// The app's translations and the request's language, for `{ t("key") }`
+    /// and `{ locale() }` (Ctx.view() sets it when the app has translations).
+    translator: ?i18n.Translator = null,
 
     /// One entry of `globals`: a name and its value.
     pub const Global = struct { name: []const u8, value: Value };
@@ -296,6 +301,7 @@ pub const Template = struct {
         var state = RenderState.init(self.components, self.base_components);
         state.strict = self.strict;
         state.view_name = self.name;
+        state.translator = self.translator;
         defer state.deinit(alc);
 
         if (self.layout orelse self.default_layout) |layout_name| {
@@ -431,6 +437,7 @@ pub const Template = struct {
         var state = RenderState.init(self.components, self.base_components);
         state.strict = self.strict;
         state.view_name = self.name;
+        state.translator = self.translator;
         defer state.deinit(alc);
 
         // The data is what a call `<Name />` would see: a declared prop it
