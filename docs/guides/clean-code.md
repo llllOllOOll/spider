@@ -184,8 +184,10 @@ pub fn find(arena: Allocator, id: i64) !?Product {
   in `app` gets `max-w-prose`. Grids gain columns as the screen grows: one
   on a phone, then `md:`, `lg:`, `fhd:` (a Full HD window) and `big:` (QHD
   and up).
-- The app moves between its pages without reloading them: `hx-boost="true"`
-  on the `<body>` of its layouts. A link or a form of the app loads the
+- The app moves between its pages without reloading them:
+  `hx-boost:inherited="true"` on the `<body>` of its layouts (htmx 4 passes
+  an attribute down to the elements inside only with `:inherited`; with
+  htmx 2 it is `hx-boost="true"`). A link or a form of the app loads the
   next page with htmx and swaps it in; what `<head>` loaded (styles,
   scripts) stays, and the browser's address and history follow. The
   handler answers the whole page as always (`c.view`), so the same page

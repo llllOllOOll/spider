@@ -75,8 +75,9 @@ bring it to them.
   narrow column in the middle); text pages and forms: `extends "reading"`
   (narrow); paragraphs `max-w-prose`; grids gain columns at `md:`, `lg:`,
   `fhd:` and `big:`.
-- The app moves between its pages without reloading them: `hx-boost="true"`
-  on the `<body>` of its layouts, and handlers answer the whole page as
+- The app moves between its pages without reloading them:
+  `hx-boost:inherited="true"` on the `<body>` of its layouts (htmx 4 passes
+  an attribute down only when told), and handlers answer the whole page as
   always. `hx-boost="false"` on a download, a form that sends a file, and
   signing in or out through an identity provider; `c.isBoosted()` for a
   handler that answers a boosted request differently. An app that wants
