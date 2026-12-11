@@ -178,10 +178,23 @@ pub fn find(arena: Allocator, id: i64) !?Product {
 - Every width works, from a phone (320 px) to a large screen (2560 px and
   4K), with no sideways scroll of the page: a wide table scrolls inside its
   own block (`overflow-x-auto`). Lists, tables and dashboards extend `app`,
-  which takes the width of the screen; text pages and forms extend
-  `reading`, which keeps lines readable. A paragraph in `app` gets
-  `max-w-prose`. Grids gain columns as the screen grows: one on a phone,
-  then `md:`, `lg:`, `fhd:` (a Full HD window) and `big:` (QHD and up).
+  which takes the width of the screen: beside a side menu, all the rest of
+  it, with padding at the sides and no narrow column in the middle. Text
+  pages and forms extend `reading`, which keeps lines readable. A paragraph
+  in `app` gets `max-w-prose`. Grids gain columns as the screen grows: one
+  on a phone, then `md:`, `lg:`, `fhd:` (a Full HD window) and `big:` (QHD
+  and up).
+- The app moves between its pages without reloading them: `hx-boost="true"`
+  on the `<body>` of its layouts. A link or a form of the app loads the
+  next page with htmx and swaps it in; what `<head>` loaded (styles,
+  scripts) stays, and the browser's address and history follow. The
+  handler answers the whole page as always (`c.view`), so the same page
+  opened directly, or reloaded, is the same. What has to leave the page
+  says `hx-boost="false"`: a download, a form that sends a file, signing
+  in and out through an identity provider. A handler that answers a
+  boosted request differently asks `c.isBoosted()`. An app that wants
+  every page loaded whole leaves `hx-boost` out of its layouts, and says
+  so in its `AGENTS.md`.
 - Use what the browser has: `<dialog>` for a modal, `<label>` around its
   input, `<details>` for what opens.
 - Nothing fake: no link to a page that does not exist, no made-up name or

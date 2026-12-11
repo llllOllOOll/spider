@@ -70,9 +70,17 @@ bring it to them.
 - Templates are indented four spaces a level, `if`/`for` blocks too: `spider fmt`
   writes it (an HTML formatter undoes the indentation inside `if (...) {`).
 - Every width works, phone (320 px) to 4K, with no sideways scroll of the
-  page. Lists, tables and dashboards: `extends "app"` (the screen's width);
-  text pages and forms: `extends "reading"` (narrow); paragraphs `max-w-prose`;
-  grids gain columns at `md:`, `lg:`, `fhd:` and `big:`.
+  page. Lists, tables and dashboards: `extends "app"` (the screen's width;
+  beside a side menu, all the rest of it, with padding at the sides and no
+  narrow column in the middle); text pages and forms: `extends "reading"`
+  (narrow); paragraphs `max-w-prose`; grids gain columns at `md:`, `lg:`,
+  `fhd:` and `big:`.
+- The app moves between its pages without reloading them: `hx-boost="true"`
+  on the `<body>` of its layouts, and handlers answer the whole page as
+  always. `hx-boost="false"` on a download, a form that sends a file, and
+  signing in or out through an identity provider; `c.isBoosted()` for a
+  handler that answers a boosted request differently. An app that wants
+  every page loaded whole leaves `hx-boost` out and says so here.
 - A comment says why; names say what. Nothing unused, commented out or "for
   later" (but keep the commented `defaults()` of a generated `routes.zig`:
   `spider g auth` uses it). Extract on the third repetition, not before.
