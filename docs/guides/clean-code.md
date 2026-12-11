@@ -189,7 +189,11 @@ pub fn find(arena: Allocator, id: i64) !?Product {
   an attribute down to the elements inside only with `:inherited`; with
   htmx 2 it is `hx-boost="true"`). A link or a form of the app loads the
   next page with htmx and swaps it in; what `<head>` loaded (styles,
-  scripts) stays, and the browser's address and history follow. The
+  scripts) stays, and the browser's address and history follow. With a
+  side menu, only the content is swapped, so the menu stays still:
+  `hx-boost:inherited="swap:outerSync select:#main target:#main"` and
+  `<main id="main">`; the menu, with a fixed id, gets `hx-preserve="true"`,
+  since back and forward restore the whole body. The
   handler answers the whole page as always (`c.view`), so the same page
   opened directly, or reloaded, is the same. What has to leave the page
   says `hx-boost="false"`: a download, a form that sends a file, signing

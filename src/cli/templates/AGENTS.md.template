@@ -77,8 +77,10 @@ bring it to them.
   `fhd:` and `big:`.
 - The app moves between its pages without reloading them:
   `hx-boost:inherited="true"` on the `<body>` of its layouts (htmx 4 passes
-  an attribute down only when told), and handlers answer the whole page as
-  always. `hx-boost="false"` on a download, a form that sends a file, and
+  an attribute down only when told; with a side menu,
+  `hx-boost:inherited="swap:outerSync select:#main target:#main"` and
+  `<main id="main">`, the menu kept with `hx-preserve="true"`), and
+  handlers answer the whole page as always. `hx-boost="false"` on a download, a form that sends a file, and
   signing in or out through an identity provider; `c.isBoosted()` for a
   handler that answers a boosted request differently. An app that wants
   every page loaded whole leaves `hx-boost` out and says so here.
