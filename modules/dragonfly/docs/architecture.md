@@ -20,7 +20,7 @@ Each part is a folder under `src/` and a Zig module of its own.
 |---|---|
 | `api` | The public API: re-exports `handler`, `server`, `limits` and `events`. |
 | `server` | The process: one configuration, validated before any socket opens and frozen after, the Workers, Shutdown. |
-| `worker` | Accepts connections and owns each one for its whole life (memory, task, socket); refuses a connection at accept when it would pass the connection or memory ceiling. Its tick supervises the requests being served. One Worker for now; one per core later. |
+| `worker` | Accepts connections and owns each one for its whole life (memory, task, socket); at the connection ceiling it closes an idle connection for a new one, and refuses a connection the memory ceiling has no room for. Its tick supervises the requests being served. One Worker for now; one per core later. |
 | `connection` | The loop of one connection, one implementation per HTTP version behind one surface. |
 | `stream` | One request and its response: an explicit state machine (input half, output half, ended with a cause), the body read on demand, writes with backpressure, Cancel. |
 | `transport` | Bytes and deadlines: read, write, close; every wait takes a deadline. Knows nothing of HTTP. |
@@ -159,6 +159,30 @@ of a group of its own. Three rules follow from how the runtime cancels:
 - a task still touches its group as it ends, so a connection never frees
   its own record. It lists it as finished, and the Worker frees it at
   the next accept or tick.
+
+## What a connection holds
+
+The memory budget (`limits.memory_bytes`) counts what is held, never
+what might be:
+
+- a record per connection (its state and its arena), for its whole life;
+- its buffers, while it is not idle. A connection that has waited
+  `deadlines.keep_buffers_ms` for its next request gives them back and
+  waits for the first byte with a peek, which needs no buffer; it takes
+  buffers again when the request comes, and is closed then if the
+  ceiling has no room (`connection_refused`, reason `memory`);
+- the request memory it keeps between requests, up to
+  `limits.request_memory_retain_bytes`. A request's memory ends when the
+  request does, so a waiting connection holds no more than that.
+
+So the memory ceiling bounds the connections at work, and an idle
+connection costs its record.
+
+At `limits.connections`, a new connection takes the place of one that
+has given its buffers back, which is closed; it is refused when there is
+none. A connection between two requests of a client at work is never
+the one closed. The count may pass the ceiling for a moment, by
+the connections on their way out.
 
 ## Shutdown
 

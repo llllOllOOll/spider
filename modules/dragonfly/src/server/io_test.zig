@@ -14,6 +14,7 @@ test {
     _ = @import("invariants_test.zig");
     _ = @import("failures_test.zig");
     _ = @import("supervision_test.zig");
+    _ = @import("memory_test.zig");
 }
 
 test "a server answers on the port it listens on, and Shutdown ends it" {
@@ -103,20 +104,21 @@ test "a connection past the connection ceiling is refused at accept" {
 
 test "a connection the memory ceiling has no room for is refused at accept" {
     var config = quick;
-    config.limits.memory_bytes = worker.connectionBytes(config.limits) + 1024;
+    // Room for one connection at work, not for two.
+    config.limits.request_memory_retain_bytes = 1024;
+    config.limits.memory_bytes = worker.connectionBytes(config.limits) + 2048;
     try expectSecondRefused(config, .memory);
 }
 
-/// A first connection is served and kept open; a second one is closed at
+/// A first connection is busy with a request; a second one is closed at
 /// once, for `reason`.
 fn expectSecondRefused(config: @TypeOf(quick), reason: events.RefuseReason) !void {
     const running = try Running.start(config);
     defer running.finish();
     var first = try running.connect();
     defer first.close();
-    try first.send("GET /hello HTTP/1.1\r\nHost: a\r\n\r\n");
-    var got: [hello.len]u8 = undefined;
-    try std.testing.expectEqualStrings(hello, try first.read(&got));
+    try first.send("GET /slow HTTP/1.1\r\nHost: a\r\n\r\n");
+    try io().sleep(.fromMilliseconds(50), .awake);
     var second = try running.connect();
     defer second.close();
     try std.testing.expect(second.closedByServer());

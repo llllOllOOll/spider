@@ -23,6 +23,7 @@ const handler = @import("handler");
 const codec = @import("codec");
 const transport = @import("transport");
 const limits = @import("limits");
+const memory = @import("memory");
 const events = @import("events");
 const runtime = @import("runtime");
 const Supervision = @import("supervision.zig").Supervision;
@@ -51,6 +52,18 @@ pub const Buffers = struct {
     /// `Limits.fields` long, both.
     request_fields: []head.Field,
     handler_fields: []handler.Field,
+
+    /// What a connection has while its buffers serve others.
+    pub const none: Buffers = .{ .read = &.{}, .write = &.{}, .request_fields = &.{}, .handler_fields = &.{} };
+};
+
+/// The owner of the buffers, for a connection that gives them back while
+/// it waits for its next request.
+pub const Lender = struct {
+    context: *anyopaque,
+    /// Buffers again, or null when the memory ceiling has no room.
+    borrow: *const fn (context: *anyopaque) ?Buffers,
+    giveBack: *const fn (context: *anyopaque) void,
 };
 
 /// The bytes `carveBuffers` needs for `given`.
@@ -83,6 +96,10 @@ pub const Options = struct {
     /// Who cancels the connection's task when its peer goes away while a
     /// handler runs; with none, the handler runs to its end.
     canceler: ?Canceler = null,
+    /// With none, the connection keeps its buffers for its whole life.
+    lender: ?Lender = null,
+    /// Where the request memory the connection keeps is counted.
+    budget: ?*memory.Budget = null,
 };
 
 /// The owner of the connection's task, asked to cancel it. The request is
@@ -125,6 +142,11 @@ pub fn H1(comptime App: type) type {
         supervision: Supervision = .{},
         /// The task that watches the peer of a handler that takes long.
         watch: std.Io.Group = .init,
+        /// Set while the connection waits without its buffers.
+        parked: std.atomic.Value(bool) = .init(false),
+        /// Bytes of request memory kept for the next request, as reserved
+        /// in the budget. Its owner gives them back when it frees the arena.
+        memory_kept: std.atomic.Value(usize) = .init(0),
         /// When the connection was accepted, for `connection_age_ms`.
         born: std.Io.Clock.Timestamp = undefined,
         current: Current = undefined,
@@ -165,7 +187,37 @@ pub fn H1(comptime App: type) type {
                 served += 1;
                 const last = served >= self.options.limits.requests_per_connection;
                 if (!self.serveOne(request_head, last)) return;
+                self.keepRequestMemory();
             }
+        }
+
+        /// Ends the request's memory, keeping up to
+        /// `request_memory_retain_bytes` for the next one: done as the
+        /// request ends, so a connection that waits holds no more than
+        /// that. What it keeps is reserved in the budget; with no room
+        /// there, it keeps nothing.
+        fn keepRequestMemory(self: *Self) void {
+            _ = self.arena.reset(.{ .retain_with_limit = self.options.limits.request_memory_retain_bytes });
+            const budget = self.options.budget orelse return;
+            const had = self.memory_kept.load(.acquire);
+            var kept = self.arena.queryCapacity();
+            if (kept > had and !budget.reserve(kept - had)) {
+                _ = self.arena.reset(.free_all);
+                kept = 0;
+            }
+            if (kept < had) budget.release(had - kept);
+            self.memory_kept.store(kept, .release);
+        }
+
+        /// The connection ceiling is reached: ends the connection if it has
+        /// waited for its next request long enough to give its buffers
+        /// back; true when it was ended. A connection between two requests
+        /// of a client at work is left alone. Any task may call it.
+        pub fn closeIfParked(self: *Self) bool {
+            if (!self.parked.load(.seq_cst)) return false;
+            if (self.state.cmpxchgStrong(.idle, .closing, .seq_cst, .seq_cst) != null) return false;
+            self.tcp.shutdownReceive(self.io);
+            return true;
         }
 
         /// Shutdown has begun: ends the connection if it is waiting for its
@@ -199,7 +251,9 @@ pub fn H1(comptime App: type) type {
             // The wait for a request is one read. A head almost always
             // comes whole in it; one that does not has `head_ms` from
             // there for the reads left, and only then is the clock read.
-            var deadline: runtime.Deadline = .after(deadlines.idle_ms);
+            const lends = !started and self.options.lender != null and deadlines.keep_buffers_ms < deadlines.idle_ms;
+            var deadline: runtime.Deadline = .after(if (lends) deadlines.keep_buffers_ms else deadlines.idle_ms);
+            var lent = false;
             var head_deadline_set = false;
             while (true) {
                 switch (try head.parse(self.buffered(), self.buffers.request_fields, self.headCeilings())) {
@@ -211,12 +265,35 @@ pub fn H1(comptime App: type) type {
                     deadline = .fromNow(self.io, deadlines.head_ms);
                     head_deadline_set = true;
                 }
-                self.end += self.tcp.read(self.io, self.buffers.read[self.end..], deadline) catch return error.Quiet;
+                self.end += self.tcp.read(self.io, self.buffers.read[self.end..], deadline) catch |err| {
+                    if (err != error.Timeout or !lends or lent) return error.Quiet;
+                    try self.waitWithoutBuffers(deadlines.idle_ms - deadlines.keep_buffers_ms);
+                    lent = true;
+                    deadline = .after(deadlines.head_ms);
+                    continue;
+                };
                 // Shutdown is closing it: a request that arrives now is
                 // not taken, as if it came after the close.
                 if (!started and self.state.cmpxchgStrong(.idle, .busy, .seq_cst, .seq_cst) != null) return error.Quiet;
                 started = true;
             }
+        }
+
+        /// No request came for a while: the buffers go back to their
+        /// owner, and the connection waits for the first byte without
+        /// taking it (a peek needs no buffer), `ms` at most. It has
+        /// buffers again when this returns.
+        fn waitWithoutBuffers(self: *Self, ms: i64) error{Quiet}!void {
+            const lender = self.options.lender.?;
+            lender.giveBack(lender.context);
+            self.buffers = .none;
+            self.parked.store(true, .seq_cst);
+            defer self.parked.store(false, .seq_cst);
+            self.tcp.peek(self.io, .after(ms)) catch return error.Quiet;
+            self.buffers = lender.borrow(lender.context) orelse {
+                self.options.events.emit(.{ .connection_refused = .{ .reason = .memory } });
+                return error.Quiet;
+            };
         }
 
         /// Serves one request; false when the connection must close.
@@ -231,8 +308,6 @@ pub fn H1(comptime App: type) type {
                 });
                 return false;
             };
-            _ = self.arena.reset(.{ .retain_with_limit = self.options.limits.request_memory_retain_bytes });
-
             var exchange: stream.Stream(Self) = .{ .exchange = self };
             const end = self.runStream(&exchange, self.handlerRequest(request_head));
             self.options.events.emit(.{ .request_ended = .{

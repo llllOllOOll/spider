@@ -41,6 +41,11 @@ pub const App = struct {
             return response.send(200, &.{}, "late");
         }
         if (eql(target, "/fail")) return error.DatabaseDown;
+        if (eql(target, "/keep")) {
+            // Request memory the connection keeps for its next request.
+            _ = try request.arena.alloc(u8, 48 * 1024);
+            return response.send(200, &.{}, "hello");
+        }
         if (eql(target, "/read")) return app.readAll(request, response);
         if (eql(target, "/big")) return big(response);
         if (eql(target, "/stubborn")) return app.stubborn(request, response);

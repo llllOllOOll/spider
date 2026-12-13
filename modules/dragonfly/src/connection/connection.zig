@@ -15,3 +15,4 @@ test {
     _ = @import("supervision.zig");
 }
 pub const Canceler = h1.Canceler;
+pub const Lender = h1.Lender;

@@ -41,6 +41,7 @@ test "a deadline that is zero or negative is refused" {
     try expectProblem(.{ .deadlines = .{ .write_ms = 0 } }, "deadlines.write_ms must be positive");
     try expectProblem(.{ .deadlines = .{ .cancel_grace_ms = 0 } }, "deadlines.cancel_grace_ms must be positive");
     try expectProblem(.{ .deadlines = .{ .tick_ms = 0 } }, "deadlines.tick_ms must be positive");
+    try expectProblem(.{ .deadlines = .{ .keep_buffers_ms = 0 } }, "deadlines.keep_buffers_ms must be positive");
     try expectProblem(.{ .deadlines = .{ .request_ms = 0 } }, "deadlines.request_ms must be positive, or null for none");
     try expectProblem(.{ .deadlines = .{ .connection_age_ms = -5 } }, "deadlines.connection_age_ms must be positive, or null for none");
     try expectProblem(.{ .deadlines = .{ .linger_ms = -1 } }, "deadlines.linger_ms must not be negative");

@@ -20,15 +20,19 @@ pub const Limits = struct {
     /// What a request arena keeps for the next request; the rest of a
     /// large request's memory goes back at its end.
     request_memory_retain_bytes: usize = 64 * 1024,
-    /// Connections open at once, all Workers together.
+    /// Connections open at once, all Workers together. At the ceiling a
+    /// new connection takes the place of one that has waited
+    /// `keep_buffers_ms` for its next request, and is refused when there
+    /// is none.
     connections: u32 = 10_000,
     /// A connection's read buffer: a head and the body bytes read after
     /// it. Larger than `head_bytes`.
     read_buffer_bytes: usize = 32 * 1024,
     /// A connection's write buffer: one response head.
     write_buffer_bytes: usize = 8 * 1024,
-    /// The server's memory ceiling: connection buffers and the request
-    /// memory they keep. A connection that would pass it is refused.
+    /// The server's memory ceiling: what the connections hold (a record
+    /// each, buffers while they are not idle, the request memory they
+    /// keep). A connection that would pass it is refused.
     memory_bytes: u64 = 512 * 1024 * 1024,
 };
 
@@ -44,6 +48,10 @@ pub const Deadlines = struct {
     /// bytes per second; 0 for no minimum.
     body_min_bytes_per_second: u32 = 0,
     body_rate_grace_ms: i64 = 5_000,
+    /// How long a connection waiting for its next request keeps its
+    /// buffers; past it they serve other connections, and it takes
+    /// buffers again when the request comes.
+    keep_buffers_ms: i64 = 1_000,
     /// Each write of the response.
     write_ms: i64 = 30_000,
     /// The whole request, handler included; null for none.

@@ -67,6 +67,7 @@ fn deadlinesProblem(given: limits.Deadlines) ?[]const u8 {
     if (given.write_ms <= 0) return "deadlines.write_ms must be positive";
     if (given.cancel_grace_ms <= 0) return "deadlines.cancel_grace_ms must be positive";
     if (given.tick_ms <= 0) return "deadlines.tick_ms must be positive";
+    if (given.keep_buffers_ms <= 0) return "deadlines.keep_buffers_ms must be positive";
     if (given.linger_ms < 0) return "deadlines.linger_ms must not be negative";
     if (given.drain_ms <= 0) return "deadlines.drain_ms must be positive";
     if ((given.request_ms orelse 1) <= 0) return "deadlines.request_ms must be positive, or null for none";

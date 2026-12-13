@@ -12,10 +12,16 @@
 //! record: it lists it as finished, and the worker frees it at the next
 //! accept or tick.
 //!
-//! One memory block per connection, from a pool: the connection's record
-//! (its state and arena) and its buffers. Its kept request memory is
-//! reserved in the budget too, so the ceiling holds what the connections
-//! may keep, not only what they hold at accept.
+//! A connection's memory is two blocks, each from a pool: its record (its
+//! state and arena), held for its whole life, and its buffers, which a
+//! connection waiting long for its next request gives back. The budget
+//! counts what is held: the blocks, and the request memory each
+//! connection keeps between requests. So the ceiling bounds the
+//! connections at work, and idle ones cost a record each.
+//!
+//! At the connection ceiling a new connection takes the place of one that
+//! has waited long for its next request (its buffers given back); it is
+//! refused when there is none.
 //!
 //! May import: connection, transport, limits, memory, events, runtime. The rule is enforced by build.zig.
 const std = @import("std");
@@ -25,21 +31,28 @@ const memory = @import("memory");
 const events = @import("events");
 const runtime = @import("runtime");
 
-/// What one connection reserves in the memory budget for `given`.
+/// What a connection at work holds of the memory budget for `given`,
+/// before any request memory it keeps.
 pub fn connectionBytes(given: limits.Limits) u64 {
-    return blockBytes(Worker(Sizing).Record, given) + given.request_memory_retain_bytes;
+    return recordBlockBytes(Worker(Sizing).Record) + buffersBlockBytes(given);
+}
+
+/// The block a connection's buffers are cut from.
+pub fn buffersBlockBytes(given: limits.Limits) usize {
+    return connection.buffersBytes(given);
 }
 
 /// Only its size matters: a record's size does not depend on the
 /// application.
 const Sizing = opaque {};
 
-fn blockBytes(comptime Record: type, given: limits.Limits) usize {
-    return @sizeOf(Record) + @alignOf(Record) + connection.buffersBytes(given);
+fn recordBlockBytes(comptime Record: type) usize {
+    return @sizeOf(Record) + @alignOf(Record);
 }
 
-/// Free blocks the pool keeps for the next connections.
-const kept_blocks = 64;
+/// Free blocks each pool keeps for the next connections.
+const kept_buffers = 64;
+const kept_records = 256;
 
 pub fn Worker(comptime App: type) type {
     return struct {
@@ -49,7 +62,10 @@ pub fn Worker(comptime App: type) type {
         config: limits.Config,
         events: events.Sink,
         budget: memory.Budget,
-        pool: memory.Pool(.shared),
+        records: memory.Pool(.shared),
+        buffers: memory.Pool(.shared),
+        /// Connections holding buffers now.
+        lent: std.atomic.Value(usize) = .init(0),
         shutdown: connection.Shutdown = .{},
         /// The tasks that cancel a connection each: canceling waits for the
         /// task, and neither the tick nor a peer watch may wait.
@@ -73,6 +89,9 @@ pub fn Worker(comptime App: type) type {
             connection: connection.H1(App),
             arena: std.heap.ArenaAllocator,
             block: []u8,
+            /// The block its buffers are cut from; null while they serve
+            /// other connections.
+            buffers_block: ?[]u8 = null,
             worker: *Self,
             /// The connection's task, alone in it.
             group: std.Io.Group = .init,
@@ -93,19 +112,27 @@ pub fn Worker(comptime App: type) type {
                 .config = config,
                 .events = sink,
                 .budget = .{ .limit = config.limits.memory_bytes },
-                .pool = undefined,
+                .records = undefined,
+                .buffers = undefined,
             };
-            self.pool = .{
+            self.records = .{
                 .allocator = gpa,
-                .block_bytes = blockBytes(Record, config.limits),
-                .keep = kept_blocks,
+                .block_bytes = recordBlockBytes(Record),
+                .keep = kept_records,
+                .budget = &self.budget,
+            };
+            self.buffers = .{
+                .allocator = gpa,
+                .block_bytes = buffersBlockBytes(config.limits),
+                .keep = kept_buffers,
                 .budget = &self.budget,
             };
         }
 
         /// Frees the blocks kept. Call once every connection has ended.
         pub fn deinit(self: *Self) void {
-            self.pool.deinit();
+            self.records.deinit();
+            self.buffers.deinit();
         }
 
         /// Accepts connections until canceled.
@@ -126,14 +153,17 @@ pub fn Worker(comptime App: type) type {
 
         fn take(self: *Self, accepted: std.Io.net.Stream) void {
             self.reap();
-            if (self.open.load(.acquire) >= self.config.limits.connections) return self.refuse(accepted, .connections);
-            const retain = self.config.limits.request_memory_retain_bytes;
-            if (!self.budget.reserve(retain)) return self.refuse(accepted, .memory);
-            const block = self.pool.acquire() orelse {
-                self.budget.release(retain);
+            if (self.open.load(.acquire) >= self.config.limits.connections and !self.closeOneIdle()) {
+                return self.refuse(accepted, .connections);
+            }
+            const block = self.records.acquire() orelse return self.refuse(accepted, .memory);
+            const record = self.place(block, accepted);
+            // A new connection sends its request at once: it starts with
+            // its buffers.
+            record.connection.buffers = borrowBuffers(record) orelse {
+                self.free(record);
                 return self.refuse(accepted, .memory);
             };
-            const record = self.place(block, accepted);
             self.join(record);
             record.group.concurrent(self.io, serve, .{ self, record }) catch {
                 self.unlist(record);
@@ -143,10 +173,23 @@ pub fn Worker(comptime App: type) type {
             };
         }
 
+        /// Ends one connection that has waited long for its next request,
+        /// to make room at the connection ceiling; false when none has. Its place
+        /// is free a moment later, so the count may pass the ceiling by the
+        /// connections on their way out.
+        fn closeOneIdle(self: *Self) bool {
+            self.lock.lockUncancelable(self.io);
+            defer self.lock.unlock(self.io);
+            var current = self.live;
+            while (current) |record| : (current = record.next) {
+                if (record.connection.closeIfParked()) return true;
+            }
+            return false;
+        }
+
         fn place(self: *Self, block: []u8, accepted: std.Io.net.Stream) *Record {
             const offset = std.mem.alignForward(usize, @intFromPtr(block.ptr), @alignOf(Record)) - @intFromPtr(block.ptr);
             const record: *Record = @ptrCast(@alignCast(block.ptr + offset));
-            const buffers = connection.carveBuffers(block[offset + @sizeOf(Record) ..], self.config.limits);
             record.* = .{ .connection = undefined, .arena = .init(self.gpa), .block = block, .worker = self };
             record.connection = .{
                 .io = self.io,
@@ -158,11 +201,48 @@ pub fn Worker(comptime App: type) type {
                     .events = self.events,
                     .shutdown = &self.shutdown,
                     .canceler = .{ .context = record, .cancel = cancelAsked },
+                    .lender = .{ .context = record, .borrow = borrowBuffers, .giveBack = takeBuffersBack },
+                    .budget = &self.budget,
                 },
-                .buffers = buffers,
+                .buffers = .none,
                 .arena = &record.arena,
             };
             return record;
+        }
+
+        /// Buffers for the connection, from the pool. Called at accept and
+        /// by the connection's own task.
+        fn borrowBuffers(context: *anyopaque) ?connection.Buffers {
+            const record: *Record = @ptrCast(@alignCast(context));
+            const self = record.worker;
+            const block = self.buffers.acquire() orelse return null;
+            record.buffers_block = block;
+            _ = self.lent.fetchAdd(1, .monotonic);
+            return connection.carveBuffers(block, self.config.limits);
+        }
+
+        fn takeBuffersBack(context: *anyopaque) void {
+            const record: *Record = @ptrCast(@alignCast(context));
+            const self = record.worker;
+            const block = record.buffers_block orelse return;
+            record.buffers_block = null;
+            self.buffers.release(block);
+            _ = self.lent.fetchSub(1, .monotonic);
+        }
+
+        /// Connections holding buffers now.
+        pub fn buffersLent(self: *const Self) usize {
+            return self.lent.load(.monotonic);
+        }
+
+        /// Request memory the open connections keep between requests.
+        pub fn requestMemoryKept(self: *Self) usize {
+            self.lock.lockUncancelable(self.io);
+            defer self.lock.unlock(self.io);
+            var total: usize = 0;
+            var current = self.live;
+            while (current) |record| : (current = record.next) total += record.connection.memory_kept.load(.acquire);
+            return total;
         }
 
         fn serve(self: *Self, record: *Record) void {
@@ -277,9 +357,10 @@ pub fn Worker(comptime App: type) type {
         }
 
         fn free(self: *Self, record: *Record) void {
+            takeBuffersBack(record);
             record.arena.deinit();
-            self.pool.release(record.block);
-            self.budget.release(self.config.limits.request_memory_retain_bytes);
+            self.budget.release(record.connection.memory_kept.load(.acquire));
+            self.records.release(record.block);
         }
 
         /// Shutdown begins: responses say Connection: close, idle
