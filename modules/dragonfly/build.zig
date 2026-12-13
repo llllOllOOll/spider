@@ -9,6 +9,9 @@ const std = @import("std");
 const Part = struct {
     name: []const u8,
     imports: []const []const u8,
+    /// Whether src/<name>/io_test.zig holds tests over real sockets, run
+    /// on the zio runtime (src/test_io) in a module of their own.
+    io_tests: bool = false,
 };
 
 /// The dependency rules. Keep in step with docs/architecture.md.
@@ -17,7 +20,7 @@ pub const parts = [_]Part{
     .{ .name = "worker", .imports = &.{ "connection", "transport", "limits", "memory", "events", "runtime" } },
     .{ .name = "connection", .imports = &.{ "stream", "codec", "transport", "limits", "memory", "events" } },
     .{ .name = "stream", .imports = &.{ "handler", "limits", "memory", "events" } },
-    .{ .name = "transport", .imports = &.{"runtime"} },
+    .{ .name = "transport", .imports = &.{"runtime"}, .io_tests = true },
     .{ .name = "handler", .imports = &.{} },
     .{ .name = "codec", .imports = &.{} },
     .{ .name = "limits", .imports = &.{} },
@@ -54,6 +57,7 @@ pub fn build(b: *std.Build) void {
     for (modules ++ [_]*std.Build.Module{root}) |module| {
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
     }
+    addIoTests(b, test_step, &modules, target, optimize);
 
     // `zig build fuzz --fuzz=<iterations>`: only the codec has fuzz tests,
     // and the fuzzer refuses a test binary it has nothing to instrument in.
@@ -61,6 +65,35 @@ pub fn build(b: *std.Build) void {
     const fuzz_step = b.step("fuzz", "Run the codec's tests; with --fuzz, fuzz them");
     const fuzz_test = b.addTest(.{ .root_module = modules[indexOf("codec")], .use_llvm = true });
     fuzz_step.dependOn(&b.addRunArtifact(fuzz_test).step);
+}
+
+/// The I/O tests need zio, which only they fetch (a lazy dependency): an
+/// application that uses Dragonfly gets the std only.
+fn addIoTests(
+    b: *std.Build,
+    test_step: *std.Build.Step,
+    modules: []const *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+) void {
+    const zio = b.lazyDependency("zio", .{ .target = target, .optimize = optimize }) orelse return;
+    const test_io = b.createModule(.{
+        .root_source_file = b.path("src/test_io/test_io.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zio", .module = zio.module("zio") }},
+    });
+    for (parts) |part| {
+        if (!part.io_tests) continue;
+        const module = b.createModule(.{
+            .root_source_file = b.path(b.fmt("src/{s}/io_test.zig", .{part.name})),
+            .target = target,
+            .optimize = optimize,
+        });
+        for (part.imports) |name| module.addImport(name, modules[indexOf(name)]);
+        module.addImport("test_io", test_io);
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
+    }
 }
 
 fn indexOf(name: []const u8) usize {

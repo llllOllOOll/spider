@@ -49,6 +49,22 @@ any other import fails to compile.
 
 `handler` declares Body and Cancel as interfaces; `stream` implements them.
 
+## Runtime
+
+The server runs on the `std.Io` it is given. Every wait takes a
+deadline (`runtime.Deadline`, on the `.awake` clock), and a wait that
+reaches it fails with `error.Timeout`, apart from `error.Canceled`.
+
+The runtime has to bound writes as well as reads. zio does (non-blocking
+sockets). `std.Io.Threaded` does not: a write it has started on a
+blocking socket waits for the kernel to take every byte, past any
+deadline. Reads are bounded on both.
+
+The tests over real sockets (`src/<part>/io_test.zig`) run on zio, in
+modules of their own that only `zig build test` builds (`src/test_io`).
+zio is a lazy dependency fetched by those tests alone: an application
+that uses Dragonfly gets the std only.
+
 ## The handler seam
 
 - The server type is `Server(Handler)`: the handler is known at compile
