@@ -1,0 +1,154 @@
+//! Internal: the stream of one request, whatever its HTTP version. It
+//! calls the handler, keeps the state of the response, and decides how
+//! the stream ends. The bytes are the connection's: it hands the stream
+//! an Exchange, a type known at compile time with
+//!
+//!     readBody(*Exchange, []u8) ExchangeError!usize   // 0: the body ended
+//!     sendHead(*Exchange, u16, []const Field, ?u64) ExchangeError!void
+//!     sendBody(*Exchange, []const u8) ExchangeError!void
+//!     finish(*Exchange) ExchangeError!void            // the body is complete
+//!
+//! The rules of the handler seam live here:
+//! - a handler that fails, or returns without responding, before the head
+//!   gets a 500;
+//! - after the head, a failure or a body the handler did not end closes
+//!   the connection, and the body is never ended as if it were complete;
+//! - a body over its ceiling, or broken, is answered 413 or 400 when the
+//!   handler did not respond, and the connection closes;
+//! - a failure of the exchange (peer gone, deadline, cancelation) is the
+//!   cause of the end even when the handler swallowed it.
+const handler = @import("handler");
+
+pub const ExchangeError = error{ PeerGone, Timeout, Canceled, BodyTooLarge, MalformedBody };
+
+/// Why a stream ended.
+pub const Cause = enum {
+    completed,
+    handler_failed,
+    peer_gone,
+    timeout,
+    canceled,
+    body_too_large,
+    malformed_body,
+};
+
+pub const End = struct {
+    cause: Cause,
+    /// Whether the connection may carry another request.
+    keep_alive: bool,
+};
+
+pub fn Stream(comptime Exchange: type) type {
+    return struct {
+        exchange: *Exchange,
+        output: Output = .not_started,
+        /// The first failure of the exchange; it decides the end.
+        failure: ?ExchangeError = null,
+
+        const Self = @This();
+
+        const Output = union(enum) {
+            not_started,
+            /// The head is sent; `length` is the declared length, if any.
+            body: struct { length: ?u64, sent: u64 = 0 },
+            ended,
+        };
+
+        const response_vtable: handler.Response.VTable = .{ .start = start, .write = write, .end = end };
+
+        /// Calls the handler once and says how the stream ended.
+        pub fn run(self: *Self, app: anytype, request: handler.Request) End {
+            var lent = request;
+            lent.body = .{ .context = self, .readFn = readBody };
+            var response: handler.Response = .{ .context = self, .vtable = &response_vtable };
+            const handler_failed = if (app.serve(&lent, &response)) false else |_| true;
+            return self.close(handler_failed);
+        }
+
+        fn close(self: *Self, handler_failed: bool) End {
+            if (self.failure) |failure| return self.closeFailed(failure);
+            return switch (self.output) {
+                .not_started => self.answer(500, .handler_failed),
+                .body => .{ .cause = .handler_failed, .keep_alive = false },
+                .ended => .{ .cause = if (handler_failed) .handler_failed else .completed, .keep_alive = true },
+            };
+        }
+
+        fn closeFailed(self: *Self, failure: ExchangeError) End {
+            const cause = causeOf(failure);
+            if (self.output == .not_started) switch (failure) {
+                error.BodyTooLarge => return closing(self.answer(413, cause)),
+                error.MalformedBody => return closing(self.answer(400, cause)),
+                else => {},
+            };
+            return .{ .cause = cause, .keep_alive = false };
+        }
+
+        /// The server's own answer, without a body.
+        fn answer(self: *Self, status: u16, cause: Cause) End {
+            self.exchange.sendHead(status, &.{}, 0) catch return .{ .cause = cause, .keep_alive = false };
+            self.exchange.finish() catch return .{ .cause = cause, .keep_alive = false };
+            return .{ .cause = cause, .keep_alive = true };
+        }
+
+        fn readBody(context: *anyopaque, buffer: []u8) handler.Error!usize {
+            const self: *Self = @ptrCast(@alignCast(context));
+            return self.exchange.readBody(buffer) catch |err| self.fail(err);
+        }
+
+        fn start(context: *anyopaque, status: u16, fields: []const handler.Field, length: ?u64) handler.Error!void {
+            const self: *Self = @ptrCast(@alignCast(context));
+            if (self.output != .not_started) return error.ResponseStarted;
+            self.exchange.sendHead(status, fields, length) catch |err| return self.fail(err);
+            self.output = .{ .body = .{ .length = length } };
+        }
+
+        fn write(context: *anyopaque, bytes: []const u8) handler.Error!void {
+            const self: *Self = @ptrCast(@alignCast(context));
+            const body = switch (self.output) {
+                .body => |*body| body,
+                else => return error.ResponseNotStarted,
+            };
+            if (body.length) |length| {
+                if (body.sent + bytes.len > length) return error.BodyLength;
+            }
+            self.exchange.sendBody(bytes) catch |err| return self.fail(err);
+            body.sent += bytes.len;
+        }
+
+        fn end(context: *anyopaque) handler.Error!void {
+            const self: *Self = @ptrCast(@alignCast(context));
+            const body = switch (self.output) {
+                .body => |body| body,
+                else => return error.ResponseNotStarted,
+            };
+            if (body.length) |length| {
+                if (body.sent != length) return error.BodyLength;
+            }
+            self.exchange.finish() catch |err| return self.fail(err);
+            self.output = .ended;
+        }
+
+        /// Keeps the first failure and hands it to the handler.
+        fn fail(self: *Self, err: ExchangeError) handler.Error {
+            if (self.failure == null) self.failure = err;
+            return err;
+        }
+    };
+}
+
+fn causeOf(failure: ExchangeError) Cause {
+    return switch (failure) {
+        error.PeerGone => .peer_gone,
+        error.Timeout => .timeout,
+        error.Canceled => .canceled,
+        error.BodyTooLarge => .body_too_large,
+        error.MalformedBody => .malformed_body,
+    };
+}
+
+/// A stream that ended on a broken request: its connection cannot carry
+/// another, since the rest of the body was not read.
+fn closing(end_of_stream: End) End {
+    return .{ .cause = end_of_stream.cause, .keep_alive = false };
+}

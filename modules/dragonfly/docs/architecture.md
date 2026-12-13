@@ -47,7 +47,12 @@ any other import fails to compile.
 | `transport` | runtime |
 | `handler`, `codec`, `limits`, `memory`, `events`, `runtime` | nothing |
 
-`handler` declares Body and Cancel as interfaces; `stream` implements them.
+`handler` declares Body and Response as interfaces; `stream` implements
+them. `stream` cannot reach the bytes (no `codec`, no `transport`): the
+connection hands it an Exchange, a type known at compile time that reads
+the body and sends the head and the body for its HTTP version. The
+stream keeps the state of the response and decides how the stream ends
+(`stream/exchange.zig`).
 
 ## Runtime
 
