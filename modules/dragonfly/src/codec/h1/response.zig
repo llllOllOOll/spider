@@ -84,9 +84,7 @@ pub fn isServerOwned(name: []const u8) bool {
 
 fn checkField(field: Field) Error!void {
     if (!syntax.isToken(field.name)) return error.InvalidField;
-    for (field.value) |byte| {
-        if ((byte < 0x20 and byte != '\t') or byte == 0x7f) return error.InvalidField;
-    }
+    if (!syntax.isFieldText(field.value)) return error.InvalidField;
 }
 
 /// RFC 9110 §6.4.1 and RFC 9112 §6.3.
