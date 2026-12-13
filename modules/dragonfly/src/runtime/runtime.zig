@@ -9,4 +9,5 @@ pub const keepCancelSignal = @import("cancel_signal.zig").keep;
 test {
     _ = @import("deadline.zig");
     _ = @import("cancel_signal.zig");
+    _ = @import("cancel_one_test.zig");
 }

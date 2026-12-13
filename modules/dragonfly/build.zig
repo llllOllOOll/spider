@@ -29,7 +29,7 @@ pub const parts = [_]Part{
     .{ .name = "limits", .imports = &.{} },
     .{ .name = "memory", .imports = &.{} },
     .{ .name = "events", .imports = &.{} },
-    .{ .name = "runtime", .imports = &.{} },
+    .{ .name = "runtime", .imports = &.{}, .io_tests = true },
 };
 
 pub fn build(b: *std.Build) void {
