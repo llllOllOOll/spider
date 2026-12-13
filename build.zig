@@ -8,6 +8,8 @@ const std = @import("std");
 /// connections, but around a thousand at once new ones wait in its queue
 /// and the threads' memory stays. See `docs/adr/0001-io-backend.md`.
 const IoBackend = enum { threaded, zio };
+/// zio's event loop on Linux (`-Dzio_linux_backend`); other systems keep zio's own.
+const ZioLinuxBackend = enum { epoll, io_uring, auto };
 
 /// Where the templates of an app that declares `spider_templates` come from.
 ///
@@ -444,10 +446,23 @@ pub fn build(b: *std.Build) void {
         // seccomp profile in practice, at the cost of io_uring's lower
         // per-syscall overhead.
         // Other systems keep zio's default (kqueue, IOCP).
+        //
+        // `-Dzio_linux_backend=io_uring|auto` overrides it, to measure the
+        // backends against each other (`auto` tries io_uring and falls back
+        // to epoll when the kernel refuses it).
+        const zio_linux_backend = b.option(
+            ZioLinuxBackend,
+            "zio_linux_backend",
+            "zio's event loop on Linux: epoll (default), io_uring, or auto (io_uring, falling back to epoll)",
+        ) orelse .epoll;
         const zio_dep = b.dependency("zio", .{
             .target = target,
             .optimize = optimize,
-            .backend = @as(?[]const u8, if (target.result.os.tag == .linux) "epoll" else null),
+            .backend = @as(?[]const u8, if (target.result.os.tag == .linux) switch (zio_linux_backend) {
+                .epoll => "epoll",
+                .io_uring => "io_uring",
+                .auto => "linux",
+            } else null),
         });
         mod.addImport("zio", zio_dep.module("zio"));
     }

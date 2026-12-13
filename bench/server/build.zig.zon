@@ -1,0 +1,10 @@
+.{
+    .name = .spider_bench_server,
+    .version = "0.1.0",
+    .fingerprint = 0x118f11e5729ecbfa,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .spider = .{ .path = "../.." },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

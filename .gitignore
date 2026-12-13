@@ -15,7 +15,10 @@ ARENA_FREE_CRASH_FIX.md
 seven/
 build.zig_main_for_test.zig
 .env
-bench/
+# bench/: local benchmarks stay out, except the server benchmark
+bench/*
+!bench/server/
+bench/server/out/
 # src/main.zig
 # demos/: the curated examples, versioned. The old local
 # folder is demos_local/, kept out of git by .git/info/exclude.
