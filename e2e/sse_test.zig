@@ -421,3 +421,33 @@ test "sse: an event emitted from a thread outside the server reaches the client,
     const res = try h.request(io, arena.allocator(), port, "/hello", .{});
     try std.testing.expectEqualStrings("hello", res.body);
 }
+
+test "sse: a server that frames the stream itself sends it in chunks and ends the body before closing" {
+    if (@import("spider_build_options").server != .dragonfly) return error.SkipZigTest;
+    try ensureStarted();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", port);
+    const stream = try address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    try h.setReadTimeout(stream, 3);
+    var wbuf: [256]u8 = undefined;
+    var w = stream.writer(io, &wbuf);
+    try w.interface.writeAll("GET /failing HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\r\n");
+    try w.interface.flush();
+
+    // The handler sends one event and returns: everything up to the close.
+    var rbuf: [4096]u8 = undefined;
+    var reader = stream.reader(io, &rbuf);
+    const all = try reader.interface.allocRemaining(arena.allocator(), .limited(64 * 1024));
+    try std.testing.expect(std.mem.indexOf(u8, all, "Transfer-Encoding: chunked\r\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, all, "Content-Type: text/event-stream\r\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, all, "retry: 3000\n\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, all, "event: hello\ndata: {\"n\":1}\n\n") != null);
+    // A complete body: a client can tell this end from a cut connection.
+    try std.testing.expect(std.mem.endsWith(u8, all, "0\r\n\r\n"));
+}

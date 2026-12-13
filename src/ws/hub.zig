@@ -7,6 +7,26 @@ const posix = std.posix;
 const net = std.Io.net;
 const Watchdog = @import("../core/watchdog.zig").Watchdog;
 const TimedWriter = @import("../core/timed_stream.zig").TimedWriter;
+const Sink = @import("sink.zig").Sink;
+
+// internal: the writer of one hub write to a connection: its socket, with
+// the connection's write deadline, or its sink. `Sse` uses it for the
+// frames it writes itself.
+pub const Out = union(enum) {
+    socket: TimedWriter,
+    sink: Sink.Writer,
+
+    pub fn init(hub: *Hub, to: *const Hub.Connection, buffer: []u8) Out {
+        if (to.sink) |sink| return .{ .sink = .init(sink, buffer) };
+        return .{ .socket = TimedWriter.init(to.stream, hub.io, to.watch, buffer) };
+    }
+
+    pub fn writer(out: *Out) *std.Io.Writer {
+        return switch (out.*) {
+            inline else => |*w| &w.interface,
+        };
+    }
+};
 
 /// The open connections of the app and the channels they joined. The server
 /// owns its hubs: one for every SSE route together (`c.sseHub()`, and the hub
@@ -74,12 +94,27 @@ pub const Hub = struct {
         last_activity: ?std.Io.Timestamp = null,
         /// The connection's watchdog entry, used to bound hub writes.
         watch: ?*Watchdog.Entry = null,
+        /// Set when the server keeps the socket and frames the stream
+        /// itself: everything is written through the sink, `stream` is
+        /// never touched, and dropping the connection closes the sink.
+        sink: ?*Sink = null,
         /// Bytes that go out before anything else is written to the
         /// connection: an SSE stream's response head. It is sent with the
         /// first write (an event, a heartbeat, or `open`), so a client does
         /// not see the stream as open before its handler is listening. Not
         /// copied: it must stay valid until the connection is removed.
         head: ?[]const u8 = null,
+
+        /// Ends the connection from the hub's side: `.wake` makes its
+        /// handler return (the server then closes the socket), `.close`
+        /// closes a socket no handler holds any more.
+        fn shut(conn: *const Connection, io: std.Io, how: enum { wake, close }) void {
+            if (conn.sink) |sink| return sink.close(io);
+            switch (how) {
+                .wake => conn.stream.shutdown(io, .both) catch {},
+                .close => conn.stream.close(io),
+            }
+        }
     };
 
     /// Heap-allocated (stable address) so a broadcast/heartbeat/sweep
@@ -170,7 +205,7 @@ pub const Hub = struct {
         self.stopSweep();
 
         for (self.connections.items) |slot| {
-            slot.conn.stream.close(self.io);
+            slot.conn.shut(self.io, .close);
             self.releaseSlot(slot);
         }
         self.connections.deinit(self.allocator);
@@ -353,9 +388,9 @@ pub const Hub = struct {
 
     fn writeBytes(self: *Hub, to: *const Connection, bytes: []const u8) !void {
         var write_buf: [512]u8 = undefined;
-        var sw = TimedWriter.init(to.stream, self.io, to.watch, &write_buf);
-        try sw.interface.writeAll(bytes);
-        try sw.interface.flush();
+        var sw = Out.init(self, to, &write_buf);
+        try sw.writer().writeAll(bytes);
+        try sw.writer().flush();
     }
 
     fn writeNothing(_: *Hub, _: *const Connection) !void {}
@@ -390,7 +425,7 @@ pub const Hub = struct {
         };
         defer self.releaseSlot(slot);
         if (slot.io_mutex.lock(self.io)) |_| {
-            if (!slot.closed.load(.acquire)) slot.conn.stream.shutdown(self.io, .both) catch {};
+            if (!slot.closed.load(.acquire)) slot.conn.shut(self.io, .wake);
             slot.io_mutex.unlock(self.io);
         } else |_| {}
         self.remove(conn_id);
@@ -633,16 +668,16 @@ pub const Hub = struct {
     // internal: writes one SSE event to a stream; callers go through `writeToConn`.
     pub fn sendSse(self: *Hub, to: *const Connection, event: []const u8, data: []const u8) !void {
         var write_buf: [4096]u8 = undefined;
-        var sw = TimedWriter.init(to.stream, self.io, to.watch, &write_buf);
-        try writeSseFrame(&sw.interface, null, event, data);
-        try sw.interface.flush();
+        var sw = Out.init(self, to, &write_buf);
+        try writeSseFrame(sw.writer(), null, event, data);
+        try sw.writer().flush();
     }
     // internal: `sendSse` with an `id:` line; used for channel events and replay.
     pub fn sendSseWithId(self: *Hub, to: *const Connection, id: u64, event: []const u8, data: []const u8) !void {
         var write_buf: [4096]u8 = undefined;
-        var sw = TimedWriter.init(to.stream, self.io, to.watch, &write_buf);
-        try writeSseFrame(&sw.interface, id, event, data);
-        try sw.interface.flush();
+        var sw = Out.init(self, to, &write_buf);
+        try writeSseFrame(sw.writer(), id, event, data);
+        try sw.writer().flush();
     }
 
     /// SSE comment line (leading ':') — spec-valid content the client's
@@ -652,8 +687,8 @@ pub const Hub = struct {
     /// real event would be.
     fn sendSseComment(self: *Hub, to: *const Connection, comment: []const u8) !void {
         var write_buf: [128]u8 = undefined;
-        var sw = TimedWriter.init(to.stream, self.io, to.watch, &write_buf);
-        const writer = &sw.interface;
+        var sw = Out.init(self, to, &write_buf);
+        const writer = sw.writer();
         try writer.writeAll(": ");
         try writer.writeAll(comment);
         try writer.writeAll("\n\n");
@@ -664,8 +699,8 @@ pub const Hub = struct {
     // through writeToConn, under the connection's lock.
     pub fn sendText(self: *Hub, to: *const Connection, text: []const u8) !void {
         var write_buf: [4096]u8 = undefined;
-        var sw = TimedWriter.init(to.stream, self.io, to.watch, &write_buf);
-        const writer = &sw.interface;
+        var sw = Out.init(self, to, &write_buf);
+        const writer = sw.writer();
 
         var header_buf: [10]u8 = undefined;
         var header_len: usize = 2;

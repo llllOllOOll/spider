@@ -6,7 +6,9 @@ const std = @import("std");
 const posix = std.posix;
 const net = std.Io.net;
 const Hub = @import("hub.zig").Hub;
-const TimedWriter = @import("../core/timed_stream.zig").TimedWriter;
+const Out = @import("hub.zig").Out;
+const Sink = @import("sink.zig").Sink;
+const StreamOut = @import("../core/context.zig").StreamOut;
 const Ctx = @import("../core/context.zig").Ctx;
 const Response = @import("../core/context.zig").Response;
 const Handler = @import("../routing/router.zig").Handler;
@@ -38,6 +40,8 @@ const Handler = @import("../routing/router.zig").Handler;
 /// `Access-Control-Allow-Origin` for that origin (`*` when the list has `*`).
 pub const Sse = struct {
     _stream: net.Stream,
+    /// Set when the server keeps the socket: the stream goes through it.
+    _sink: ?*Sink = null,
     _hub: *Hub,
     _conn_id: u64,
     /// The channel given to `join`, or the first one given to `subscribe`. Empty before that.
@@ -75,7 +79,7 @@ pub const Sse = struct {
     fn writeFrame(self: *Sse, comptime writeFn: anytype, args: anytype) !void {
         self._hub.writeToConn(self._conn_id, writeFn, args) catch |err| switch (err) {
             error.UnknownConnection => {
-                const direct: Hub.Connection = .{ .id = self._conn_id, .stream = self._stream };
+                const direct: Hub.Connection = .{ .id = self._conn_id, .stream = self._stream, .sink = self._sink };
                 return @call(.auto, writeFn, .{ self._hub, &direct } ++ args);
             },
             else => return err,
@@ -93,8 +97,8 @@ pub const Sse = struct {
 
     fn writeRetry(hub: *Hub, to: *const Hub.Connection, ms: u64) !void {
         var write_buf: [64]u8 = undefined;
-        var sw = TimedWriter.init(to.stream, hub.io, to.watch, &write_buf);
-        const writer = &sw.interface;
+        var sw = Out.init(hub, to, &write_buf);
+        const writer = sw.writer();
         try writer.print("retry: {d}\n\n", .{ms});
         try writer.flush();
     }
@@ -242,6 +246,7 @@ pub const Sse = struct {
     /// stream, alive.
     pub fn wait(self: *Sse) void {
         self.open();
+        if (self._sink) |sink| return sink.wait(self.io);
         var buf: [1]u8 = undefined;
         var read_buf: [256]u8 = undefined;
         var reader = net.Stream.Reader.init(self._stream, self.io, &read_buf);
@@ -293,6 +298,7 @@ pub fn buildHandler(comptime handler: fn (*Sse) anyerror!void) Handler {
         // internal: the route handler `buildHandler` returns.
         pub fn call(ctx: *Ctx) anyerror!Response {
             const hub = ctx._sse_hub orelse return ctx.text("", .{});
+            if (ctx._stream_out) |out| return streamed(ctx, hub, out);
 
             // The answer's head is written here and sent later: with the
             // first thing the stream carries, or when the handler says it
@@ -316,9 +322,7 @@ pub fn buildHandler(comptime handler: fn (*Sse) anyerror!void) Handler {
             // `sse.setRetry(ms)` in the handler replaces it.
             try head.print(ctx.arena, "\r\nretry: {d}\n\n", .{Hub.default_retry_ms});
 
-            var rand_buf: [8]u8 = undefined;
-            std.Io.random(ctx._io, &rand_buf);
-            const conn_id = std.mem.readInt(u64, &rand_buf, .little);
+            const conn_id = newConnId(ctx._io);
 
             const raw = try ctx.rawStream();
             try hub.add(.{
@@ -344,16 +348,99 @@ pub fn buildHandler(comptime handler: fn (*Sse) anyerror!void) Handler {
             // still answers: the head goes out before the stream ends.
             defer hub.open(conn_id) catch {};
 
-            handler(&sse) catch |err| {
+            run(ctx, &sse);
+            return Response{ .raw = true };
+        }
+
+        /// The same route on a server that keeps the socket: the stream is
+        /// a response it frames, written through the hub piece by piece.
+        fn streamed(ctx: *Ctx, hub: *Hub, out: StreamOut) anyerror!Response {
+            var answer: Streamed = .{ .out = out, .cors = corsOrigin(ctx._sse_allowed_origins, ctx.header("Origin")) };
+            answer.sink = .{ .context = &answer, .writeFn = Streamed.write };
+            // What closes the body, after everything the handler sent.
+            defer if (answer.started) out.endFn(out.context);
+
+            const conn_id = newConnId(ctx._io);
+            try hub.add(.{
+                .id = conn_id,
+                .stream = ctx._stream,
+                .sink = &answer.sink,
+                .type = .sse,
+                .head = std.fmt.comptimePrint("retry: {d}\n\n", .{Hub.default_retry_ms}),
+            });
+            defer hub.remove(conn_id);
+
+            var sse = Sse{
+                ._stream = ctx._stream,
+                ._sink = &answer.sink,
+                ._hub = hub,
+                ._conn_id = conn_id,
+                .params = ctx.params,
+                .headers = ctx._headers,
+                .arena = ctx.arena,
+                .io = ctx._io,
+            };
+            defer hub.open(conn_id) catch {};
+
+            run(ctx, &sse);
+            return Response{ .raw = true };
+        }
+
+        fn run(ctx: *Ctx, sse: *Sse) void {
+            handler(sse) catch |err| {
                 // The response is already a stream: nothing can be answered
                 // any more, so the log is the only place the error shows.
                 if (!isDisconnect(err)) std.log.warn("rid={s} GET {s}: the SSE handler ended with error.{s}", .{ ctx.requestId(), ctx.getPath(), @errorName(err) });
             };
-            return Response{ .raw = true };
         }
     };
     return W.call;
 }
+
+fn newConnId(io: std.Io) u64 {
+    var rand_buf: [8]u8 = undefined;
+    std.Io.random(io, &rand_buf);
+    return std.mem.readInt(u64, &rand_buf, .little);
+}
+
+/// An SSE answer the server frames: the head goes out with the first
+/// piece, so a client does not see the stream open before its handler
+/// listens, as on a socket.
+const Streamed = struct {
+    out: StreamOut,
+    cors: ?[]const u8,
+    started: bool = false,
+    sink: Sink = undefined,
+
+    fn write(context: *anyopaque, bytes: []const u8) anyerror!void {
+        const answer: *Streamed = @ptrCast(@alignCast(context));
+        if (!answer.started) {
+            try answer.start();
+            answer.started = true;
+        }
+        try answer.out.writeFn(answer.out.context, bytes);
+    }
+
+    fn start(answer: *Streamed) !void {
+        var headers: [5]std.http.Header = undefined;
+        headers[0] = .{ .name = "Content-Type", .value = "text/event-stream" };
+        headers[1] = .{ .name = "Cache-Control", .value = "no-cache" };
+        // When the handler returns the connection closes, as on a socket:
+        // it is how a client tells a stream that ended from one that stalls.
+        headers[2] = .{ .name = "Connection", .value = "close" };
+        var n: usize = 3;
+        // The same rule as on a socket: only a listed origin is named.
+        if (answer.cors) |origin| {
+            headers[n] = .{ .name = "Access-Control-Allow-Origin", .value = origin };
+            n += 1;
+            if (!std.mem.eql(u8, origin, "*")) {
+                headers[n] = .{ .name = "Vary", .value = "Origin" };
+                n += 1;
+            }
+        }
+        try answer.out.startFn(answer.out.context, .ok, headers[0..n]);
+    }
+};
 
 // =============================================================================
 // Tests

@@ -314,6 +314,11 @@ Per-request memory: `c.arena` (reset between requests on the same connection).
   a zio socket gets EAGAIN (this is why hubs are rebound in `listen()`).
 - **SSE/WS hub** (`src/ws/hub.zig`): per-slot `io_mutex` + refcount; the hub never
   closes an fd (handleConnection owns it); a failed write `drop()`s the slot.
+  A connection is written through its socket or, on a server that frames
+  the stream itself (`Ctx._stream_out`, set by the Dragonfly adapter),
+  through its `Sink` (`src/ws/sink.zig`): the SSE route then never takes
+  the socket, and a drop closes the sink, which ends the handler's `wait`.
+  WebSocket still takes the socket.
 - **Connection deadlines**: `Config.keepalive_timeout_ms`, `header_timeout_ms`,
   `body_timeout_ms`, `stream_write_timeout_ms`; never applied while a handler runs.
   The watchdog arms them; the connection's reads and writes wait at most

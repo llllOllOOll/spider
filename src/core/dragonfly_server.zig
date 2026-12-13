@@ -2,8 +2,9 @@
 //! reads the requests and writes the responses; Spider answers each one
 //! with the lifecycle the std server uses too (`app.answer`): static
 //! files, the dev reload, the origin check, the route and its middleware
-//! chain. A handler that speaks on the connection itself (SSE, WebSocket,
-//! a stream route) takes it over through `Ctx.rawStream`.
+//! chain. An SSE stream is a response Dragonfly frames, sent piece by piece
+//! (`Ctx._stream_out`). A handler that speaks on the connection itself
+//! (WebSocket, a stream route) takes it over through `Ctx.rawStream`.
 const std = @import("std");
 const dragonfly = @import("dragonfly");
 const app = @import("app.zig");
@@ -17,7 +18,7 @@ const Response = dragonfly.handler.Response;
 
 /// Serves `site` on `listener` until the server shuts down. The listener
 /// is the server's from then on: it closes it. A connection a handler
-/// takes over (SSE, WebSocket) goes to `watchdog`, which bounds its
+/// takes over (WebSocket, a stream route) goes to `watchdog`, which bounds its
 /// writes as the std server's connections are bounded.
 pub fn run(site: app.Site, watchdog: *Watchdog, listener: std.Io.net.Server) !void {
     var adapter: Adapter = .{ .site = site, .watchdog = watchdog };
@@ -109,6 +110,7 @@ const Adapter = struct {
             .stream = .{ .socket = .{ .handle = undefined, .address = request.conn.peer } },
             .watch = &taking.watch,
             .take_over = .{ .context = &taking, .take = Taking.take },
+            .stream_out = .{ .context = response, .startFn = Streaming.start, .writeFn = Streaming.write, .endFn = Streaming.end },
         };
         switch (app.answer(site, arena, &incoming)) {
             .taken => {},
@@ -157,6 +159,30 @@ fn stdRequest(method: std.http.Method, request: *Request, headers: std.StringHas
     };
 }
 
+/// A response sent piece by piece (an SSE stream): Dragonfly frames it,
+/// bounds each write and keeps the socket.
+const Streaming = struct {
+    const max_fields = 8;
+
+    fn start(context: *anyopaque, status: std.http.Status, headers: []const std.http.Header) anyerror!void {
+        const response: *Response = @ptrCast(@alignCast(context));
+        var fields: [max_fields]dragonfly.handler.Field = undefined;
+        if (headers.len > max_fields) return error.TooManyHeaders;
+        for (headers, fields[0..headers.len]) |header, *field| field.* = .{ .name = header.name, .value = header.value };
+        try response.start(@backingInt(status), fields[0..headers.len], null);
+    }
+
+    fn write(context: *anyopaque, bytes: []const u8) anyerror!void {
+        const response: *Response = @ptrCast(@alignCast(context));
+        try response.write(bytes);
+    }
+
+    fn end(context: *anyopaque) void {
+        const response: *Response = @ptrCast(@alignCast(context));
+        response.end() catch {};
+    }
+};
+
 /// A request's connection, while a handler may take it over: once taken,
 /// it is in the watchdog until the request ends (Dragonfly closes it then).
 const Taking = struct {
@@ -167,8 +193,8 @@ const Taking = struct {
 
     fn take(context: *anyopaque) anyerror!std.Io.net.Stream {
         const taking: *Taking = @ptrCast(@alignCast(context));
-        // A WebSocket client waits for the 101 before it sends anything,
-        // and an SSE client sends nothing: no bytes are left over.
+        // A WebSocket client waits for the 101 before it sends anything:
+        // no bytes are left over.
         const taken = try taking.response.takeOver();
         taking.watch.fd = taken.stream.socket.handle;
         taking.watchdog.add(&taking.watch);

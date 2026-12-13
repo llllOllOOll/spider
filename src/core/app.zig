@@ -677,6 +677,8 @@ pub const Incoming = struct {
     stream: Io.net.Stream,
     watch: ?*Watchdog.Entry,
     take_over: ?ctx_mod.TakeOver = null,
+    /// Set by a server that frames a streamed response itself.
+    stream_out: ?ctx_mod.StreamOut = null,
 
     fn rawStream(incoming: *Incoming) !Io.net.Stream {
         if (incoming.take_over) |take_over| {
@@ -854,6 +856,7 @@ fn routeResponse(site: Site, arena: std.mem.Allocator, in: *Incoming) !Response 
         ._io = site.io,
         ._stream = in.stream,
         ._take_over = in.take_over,
+        ._stream_out = in.stream_out,
         ._headers = in.headers,
         ._decorations = site.decorations,
         ._ws_hub = null,

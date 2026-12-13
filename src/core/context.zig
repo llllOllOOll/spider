@@ -221,6 +221,16 @@ pub const TakeOver = struct {
     take: *const fn (context: *anyopaque) anyerror!std.Io.net.Stream,
 };
 
+// internal: a response the server frames and sends piece by piece, for a
+// handler whose answer is a stream (SSE) on a server that keeps the socket.
+// `start` sends the head, `write` each piece, `end` what closes the body.
+pub const StreamOut = struct {
+    context: *anyopaque,
+    startFn: *const fn (context: *anyopaque, status: std.http.Status, headers: []const std.http.Header) anyerror!void,
+    writeFn: *const fn (context: *anyopaque, bytes: []const u8) anyerror!void,
+    endFn: *const fn (context: *anyopaque) void,
+};
+
 /// The request, and what builds the response: every handler and middleware
 /// receives a `*Ctx`.
 ///
@@ -265,6 +275,9 @@ pub const Ctx = struct {
     // internal: set when the server lends the socket only to a handler that
     // asks for it (Dragonfly); `rawStream` takes it.
     _take_over: ?TakeOver = null,
+    // internal: set by a server that streams a response itself; the SSE
+    // route answers through it and leaves the socket alone.
+    _stream_out: ?StreamOut = null,
     _headers: std.StringHashMapUnmanaged([]const u8) = .{},
     _decorations: ?*const anyopaque = null,
     _last_template: ?[]const u8 = null,

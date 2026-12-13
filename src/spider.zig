@@ -313,6 +313,7 @@ test {
     _ = @import("core/modules_test.zig");
     _ = @import("ws/hub.zig");
     _ = @import("ws/sse.zig");
+    _ = @import("ws/sink.zig");
     _ = @import("ws/stream.zig");
     _ = @import("ws/latest_frame.zig");
     _ = @import("binding/multipart.zig");
