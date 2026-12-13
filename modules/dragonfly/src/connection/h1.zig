@@ -69,6 +69,8 @@ pub fn H1(comptime App: type) type {
         start: usize = 0,
         end: usize = 0,
         body_base: usize = 0,
+        /// When the connection was accepted, for `connection_age_ms`.
+        born: std.Io.Clock.Timestamp = undefined,
         current: Current = undefined,
 
         const Self = @This();
@@ -87,11 +89,16 @@ pub fn H1(comptime App: type) type {
             /// A response head waiting in `buffers.write`, sent with the
             /// first body bytes.
             head_len: usize = 0,
+            /// When the body's first read began, and the bytes read since,
+            /// for the minimum body rate.
+            body_started: ?std.Io.Clock.Timestamp = null,
+            body_received: u64 = 0,
         };
 
         /// Serves requests until the connection ends, then closes it.
         pub fn serve(self: *Self) void {
             defer self.closeGracefully();
+            self.born = .now(self.io, .awake);
             var served: u32 = 0;
             while (true) {
                 const request_head = self.readHead() catch |err| return self.refuse(err);
@@ -139,7 +146,7 @@ pub fn H1(comptime App: type) type {
             return .{
                 .version = request_head.version,
                 .head_request = std.mem.eql(u8, request_head.method, "HEAD"),
-                .keep_alive = !last and wantsKeepAlive(request_head),
+                .keep_alive = !last and !self.tooOld() and wantsKeepAlive(request_head),
                 .expects_continue = http_1_1 and hasToken(request_head.fields, "expect", "100-continue"),
                 .body = try .init(request_head.framing, self.bodyCeilings()),
             };
@@ -295,8 +302,33 @@ pub fn H1(comptime App: type) type {
         fn readMore(self: *Self) stream.ExchangeError!void {
             self.compact(self.body_base);
             if (self.end == self.buffers.read.len) return error.MalformedBody;
-            const deadline: runtime.Deadline = .fromNow(self.io, self.options.deadlines.body_read_ms);
-            self.end += self.tcp.read(self.io, self.buffers.read[self.end..], deadline) catch |err| return exchangeError(err);
+            const n = self.tcp.read(self.io, self.buffers.read[self.end..], self.bodyDeadline()) catch |err| return exchangeError(err);
+            self.end += n;
+            self.current.body_received += n;
+        }
+
+        /// The deadline of one body read: `body_read_ms`, or sooner when
+        /// the body would fall under its minimum rate. Once the grace
+        /// period is over, byte N must have arrived by
+        /// start + grace + N / rate.
+        fn bodyDeadline(self: *Self) runtime.Deadline {
+            const deadlines = self.options.deadlines;
+            const per_read: runtime.Deadline = .fromNow(self.io, deadlines.body_read_ms);
+            const rate = deadlines.body_min_bytes_per_second;
+            if (rate == 0) return per_read;
+            const started = self.current.body_started orelse started: {
+                const now: std.Io.Clock.Timestamp = .now(self.io, .awake);
+                self.current.body_started = now;
+                break :started now;
+            };
+            const allowed_ms: i64 = deadlines.body_rate_grace_ms + @as(i64, @intCast((self.current.body_received + 1) * 1000 / rate));
+            const by_rate: runtime.Deadline = .{ .at = started.addDuration(.{ .raw = .fromMilliseconds(allowed_ms), .clock = .awake }) };
+            return if (by_rate.at.raw.nanoseconds < per_read.at.raw.nanoseconds) by_rate else per_read;
+        }
+
+        fn tooOld(self: *Self) bool {
+            const age_ms = self.options.deadlines.connection_age_ms orelse return false;
+            return self.born.durationTo(.now(self.io, .awake)).raw.toMilliseconds() >= age_ms;
         }
 
         /// Writes `parts` after the response head still waiting, if any.

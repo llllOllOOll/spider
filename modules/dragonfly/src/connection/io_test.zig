@@ -279,3 +279,30 @@ test "a head that arrives too slowly is cut at its deadline" {
     try client.send("GET / HTTP/1.1\r\n");
     try client.expectClosed();
 }
+
+test "a connection past its age says Connection: close on its next response" {
+    var server = serverWith(small, .{ .connection_age_ms = 100 });
+    const client = try Client.open(&server);
+    defer client.close();
+    try client.send("GET /hello HTTP/1.1\r\nHost: a\r\n\r\n");
+    try client.expect(hello_response);
+    try io().sleep(.fromMilliseconds(150), .awake);
+    try client.send("GET /hello HTTP/1.1\r\nHost: a\r\n\r\n");
+    try client.expect("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello");
+    try client.expectClosed();
+}
+
+test "a body slower than the minimum rate is cut after its grace period" {
+    var server = serverWith(small, .{ .body_min_bytes_per_second = 100, .body_rate_grace_ms = 100 });
+    const client = try Client.open(&server);
+    defer client.close();
+    try client.send("POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 50\r\n\r\n");
+    const start: std.Io.Clock.Timestamp = .now(io(), .awake);
+    for (0..50) |_| {
+        client.send("x") catch break;
+        io().sleep(.fromMilliseconds(50), .awake) catch break;
+        if (start.durationTo(.now(io(), .awake)).raw.toMilliseconds() > 1000) break;
+    }
+    try client.expectClosed();
+    try std.testing.expect(start.durationTo(.now(io(), .awake)).raw.toMilliseconds() < 2500);
+}

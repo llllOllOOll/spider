@@ -17,6 +17,8 @@ pub const Limits = struct {
     /// the connection; past them, it closes.
     drain_bytes: u64 = 64 * 1024,
     requests_per_connection: u32 = 1000,
+    /// Connections open at once, all Workers together.
+    connections: u32 = 10_000,
 };
 
 /// Deadlines, in milliseconds.
@@ -27,6 +29,10 @@ pub const Deadlines = struct {
     head_ms: i64 = 10_000,
     /// Each read of the body.
     body_read_ms: i64 = 30_000,
+    /// The slowest a body may arrive once its grace period is over, in
+    /// bytes per second; 0 for no minimum.
+    body_min_bytes_per_second: u32 = 0,
+    body_rate_grace_ms: i64 = 5_000,
     /// Each write of the response.
     write_ms: i64 = 30_000,
     /// The whole request, handler included; null for none.
@@ -35,4 +41,17 @@ pub const Deadlines = struct {
     cancel_grace_ms: i64 = 5_000,
     /// After the last response, how long the peer has to close its side.
     linger_ms: i64 = 1_000,
+    /// The oldest a connection may get: the response after it says
+    /// Connection: close. Null for no age.
+    connection_age_ms: ?i64 = null,
 };
+
+const config = @import("config.zig");
+pub const Config = config.Config;
+pub const Valid = config.Valid;
+pub const validate = config.validate;
+pub const problem = config.problem;
+
+test {
+    _ = @import("config_test.zig");
+}
