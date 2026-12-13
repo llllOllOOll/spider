@@ -448,6 +448,18 @@ used.
 
 ### Changed
 
+- **A request for a route no longer asks the disk for a static file.**
+  Before routing, every request was looked up as a file under the static
+  directory: one failed file open per request, which on the zio backend
+  also meant a trip to another thread and back. A release build now reads
+  the names at the top of the static directory at `listen()` and looks a
+  request up only when its path starts with one of them. On the server
+  benchmark's short answer (256 connections, 6 cores for the server) the
+  CPU time per request went from 13 µs to 7 µs, and requests per second
+  from about 350,000 to over 500,000. A file or folder added at the top of
+  the directory while the server runs is served after a restart; one added
+  inside a folder that was already there is served at once. A Debug build
+  (what `spider dev` runs) looks every path up, as before.
 - **`spider g feature` writes the code the guide describes**: one form for
   creating and editing in a `<dialog>`, validation in the model (422 with a
   message per field, in pages and in JSON), a missing record is a 404, the

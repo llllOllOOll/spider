@@ -788,6 +788,13 @@ pub fn answer(site: Site, arena: std.mem.Allocator, in: *Incoming) Reply {
 }
 
 /// A static file for a GET or a HEAD, when one matches the path.
+/// The names at the top of the static directory, for a release build:
+/// with them, a request that cannot be a file is never looked up on disk.
+fn knownStaticNames(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) ?*static_mod.TopLevel {
+    if (!static_mod.TopLevel.used or dir.len == 0) return null;
+    return static_mod.TopLevel.read(gpa, io, dir);
+}
+
 fn staticReply(site: Site, arena: std.mem.Allocator, in: *Incoming) ?Reply {
     const method_name = @tagName(in.request.head.method);
     const static_response = static_mod.serve(site.io, arena, site.static_config, in.path, .{
@@ -2517,6 +2524,10 @@ pub fn Server(comptime T: type) type {
             defer threaded.deinit();
             const io = threaded.io();
             assets_mod.configure(io, self.static_config.dir, self.static_config.prefix);
+            const static_names = knownStaticNames(gpa, io, self.static_config.dir);
+            defer if (static_names) |names| names.deinit();
+            self.static_config._top_level = static_names;
+            defer self.static_config._top_level = null;
 
             var listener = try openListener(io, options, host, port);
             // Dragonfly takes the listener and closes it itself.
@@ -2607,6 +2618,10 @@ pub fn Server(comptime T: type) type {
             defer rt.deinit();
             const io = rt.io();
             assets_mod.configure(io, self.static_config.dir, self.static_config.prefix);
+            const static_names = knownStaticNames(gpa, io, self.static_config.dir);
+            defer if (static_names) |names| names.deinit();
+            self.static_config._top_level = static_names;
+            defer self.static_config._top_level = null;
 
             var listener = try openListener(io, options, host, port);
             // Dragonfly takes the listener and closes it itself.

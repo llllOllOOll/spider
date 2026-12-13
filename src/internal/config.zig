@@ -77,6 +77,11 @@ pub const Config = struct {
     /// Directory served as static files at "/" (before routing and before
     /// any middleware: always public). null: no static files.
     /// `server.staticDir()` / `staticAt()` override it. Default "./public".
+    /// A release build reads the names at the top of the directory at
+    /// `listen()` and looks a request up on disk only when its path starts
+    /// with one of them: a file or folder added at the top while the
+    /// server runs is served after a restart. A Debug build looks every
+    /// path up.
     static_dir: ?[]const u8 = "./public",
     /// The largest static file served, in bytes. A file is read whole into
     /// memory for each request, so raise it with care; bigger files belong

@@ -50,6 +50,10 @@ pub const StaticConfig = struct {
     /// answer 404) and the server logs which file and which limit. Set it
     /// with `static_max_file_bytes` in `spider.config.zig`.
     max_file_bytes: usize = 10 * 1024 * 1024,
+    /// The names directly inside `dir`, when the server read them at
+    /// `listen()`: a path that starts with none of them is not looked up
+    /// on disk. Null: every path is looked up.
+    _top_level: ?*const TopLevel = null,
 };
 
 // internal: the Content-Type for a file name, by its extension; `application/octet-stream` when unknown.
@@ -242,6 +246,62 @@ fn etagListHas(list: []const u8, etag: []const u8) bool {
     return false;
 }
 
+// internal: the names directly inside a static directory, read once at
+// listen(). Most requests are for routes, not files: with the names
+// known, such a request is told apart without asking the disk, which
+// costs a system call (and, on some backends, a trip to another thread)
+// for every request. A file or folder added at the top of the directory
+// while the server runs is served after a restart; what is added inside a
+// folder that was there is served at once.
+pub const TopLevel = struct {
+    arena: std.heap.ArenaAllocator,
+    names: std.StringHashMapUnmanaged(void) = .empty,
+
+    // internal: whether listen() reads the names. A Debug build (what
+    // `spider dev` runs) looks every path up, so a new file shows at once.
+    pub const used = @import("builtin").mode != .debug;
+
+    // internal: null when the directory cannot be listed; the server then
+    // looks every path up, as without the names. A directory that does
+    // not exist has no names.
+    pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) ?*TopLevel {
+        const top = gpa.create(TopLevel) catch return null;
+        top.* = .{ .arena = .init(gpa) };
+        top.list(io, dir) catch {
+            top.deinit();
+            return null;
+        };
+        return top;
+    }
+
+    fn list(top: *TopLevel, io: std.Io, path: []const u8) !void {
+        var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| switch (err) {
+            error.FileNotFound => return,
+            else => return err,
+        };
+        defer dir.close(io);
+        const arena = top.arena.allocator();
+        var entries = dir.iterate();
+        while (try entries.next(io)) |entry| {
+            try top.names.put(arena, try arena.dupe(u8, entry.name), {});
+        }
+    }
+
+    pub fn deinit(top: *TopLevel) void {
+        const gpa = top.arena.child_allocator;
+        top.arena.deinit();
+        gpa.destroy(top);
+    }
+
+    // internal: whether `relative_path` (the path under the directory,
+    // empty for its index.html) can be a file there.
+    pub fn mayHold(top: *const TopLevel, relative_path: []const u8) bool {
+        if (relative_path.len == 0) return top.names.contains("index.html");
+        const end = std.mem.indexOfScalar(u8, relative_path, '/') orelse relative_path.len;
+        return top.names.contains(relative_path[0..end]);
+    }
+};
+
 // internal: called by the server for each request before routing.
 // The response for `request_path`, or null when no file answers it.
 pub fn serve(
@@ -263,21 +323,20 @@ pub fn serve(
     else
         after_prefix;
 
-    const r = (try serveFile(io, arena, config.dir, relative, config.max_file_bytes)) orelse return null;
+    const r = (try serveFile(io, arena, config, relative)) orelse return null;
     return try withCache(arena, r, req);
 }
 
-fn serveFile(
-    io: std.Io,
-    arena: std.mem.Allocator,
-    dir: []const u8,
-    relative_path: []const u8,
-    max_file_bytes: usize,
-) !?Response {
+fn serveFile(io: std.Io, arena: std.mem.Allocator, config: StaticConfig, relative_path: []const u8) !?Response {
+    const dir = config.dir;
+    const max_file_bytes = config.max_file_bytes;
     if (embeddedFile(&embedded, embedded_dir, dir, relative_path)) |content| {
         if (content.len > max_file_bytes) return error.StaticFileTooLarge;
         const name = if (relative_path.len == 0) "index.html" else relative_path;
         return Response{ .status = .ok, .body = content, .content_type = contentType(name), .headers = &.{} };
+    }
+    if (config._top_level) |top| {
+        if (!top.mayHold(relative_path)) return null;
     }
     const file_path = if (relative_path.len == 0)
         try std.fmt.allocPrint(arena, "{s}/index.html", .{dir})
@@ -375,6 +434,52 @@ test "serve: a file under the static dir comes with cache headers" {
     try std.testing.expectEqualStrings("body{}", r.body.?);
     try std.testing.expectEqualStrings("public, max-age=31536000, immutable", headerValue(r, "Cache-Control").?);
     try std.testing.expect((try serve(std.testing.io, a, .{ .dir = dir, .prefix = "/" }, "/missing.css", .{})) == null);
+}
+
+test "serve: with the top-level names known, only a path that starts with one of them is looked up on disk" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "index.html", .data = "<p>home</p>" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "robots.txt", .data = "robots" });
+    try tmp.dir.createDirPath(io, "css");
+    try tmp.dir.writeFile(io, .{ .sub_path = "css/app.css", .data = "body{}" });
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+
+    const top = TopLevel.read(std.testing.allocator, io, dir).?;
+    defer top.deinit();
+    const config: StaticConfig = .{ .dir = dir, .prefix = "/", ._top_level = top };
+
+    // What was there is served as before, the index included.
+    try std.testing.expectEqualStrings("robots", (try serve(io, a, config, "/robots.txt", .{})).?.body.?);
+    try std.testing.expectEqualStrings("body{}", (try serve(io, a, config, "/css/app.css", .{})).?.body.?);
+    try std.testing.expectEqualStrings("<p>home</p>", (try serve(io, a, config, "/", .{})).?.body.?);
+
+    // A file added inside a folder that was there is served at once.
+    try tmp.dir.writeFile(io, .{ .sub_path = "css/new.css", .data = "a{}" });
+    try std.testing.expectEqualStrings("a{}", (try serve(io, a, config, "/css/new.css", .{})).?.body.?);
+
+    // A name added at the top is not looked up: the file is on disk, and
+    // the answer is still "no file", which only skipping the disk gives.
+    try tmp.dir.writeFile(io, .{ .sub_path = "users", .data = "not served" });
+    try std.testing.expect((try serve(io, a, config, "/users", .{})) == null);
+    try std.testing.expect((try serve(io, a, config, "/users/7", .{})) == null);
+    // Without the names, it is looked up as before.
+    try std.testing.expectEqualStrings("not served", (try serve(io, a, .{ .dir = dir, .prefix = "/" }, "/users", .{})).?.body.?);
+    // A name that only starts like one that is there is another name.
+    try std.testing.expect(!top.mayHold("cs"));
+    try std.testing.expect(!top.mayHold("css2/app.css"));
+    try std.testing.expect(top.mayHold("css"));
+}
+
+test "TopLevel.read: a directory that does not exist has no names, and no index" {
+    const top = TopLevel.read(std.testing.allocator, std.testing.io, ".zig-cache/tmp/no-such-static-dir").?;
+    defer top.deinit();
+    try std.testing.expect(!top.mayHold(""));
+    try std.testing.expect(!top.mayHold("app.css"));
 }
 
 test "serve: an empty static dir (Config.static_dir = null) serves nothing" {
