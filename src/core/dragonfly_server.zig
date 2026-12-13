@@ -20,7 +20,7 @@ const Response = dragonfly.handler.Response;
 /// is the server's from then on: it closes it. A connection a handler
 /// takes over (WebSocket, a stream route) goes to `watchdog`, which bounds its
 /// writes as the std server's connections are bounded.
-pub fn run(site: app.Site, watchdog: *Watchdog, listener: std.Io.net.Server) !void {
+pub fn run(site: app.Site, watchdog: *Watchdog, listener: std.Io.net.Server, placing: Placing) !void {
     var adapter: Adapter = .{ .site = site, .watchdog = watchdog };
     const config = dragonfly.limits.validate(configOf(site.config)) catch |err| {
         var buffer: [128]u8 = undefined;
@@ -30,12 +30,22 @@ pub fn run(site: app.Site, watchdog: *Watchdog, listener: std.Io.net.Server) !vo
     var server: dragonfly.server.Server(Adapter) = undefined;
     try server.init(site.gpa, site.io, &adapter, config, .{
         .listen = .{ .listener = listener },
-        // One unless the app asks: several accept from the one socket.
-        .workers = site.config.workers orelse 1,
+        // Several accept from the one socket.
+        .workers = site.config.workers orelse placing.workers,
+        .placement = placing.placement,
     });
     defer server.deinit();
     try server.run();
 }
+
+/// How Dragonfly's tasks are shared among the runtime's threads.
+pub const Placing = struct {
+    /// Given on a runtime whose tasks stay on their thread.
+    placement: dragonfly.server.Placement = .{},
+    /// The workers when `Config.workers` does not say: one, or one for
+    /// each thread when the tasks are placed.
+    workers: usize = 1,
+};
 
 /// Spider's settings as Dragonfly's ceilings and deadlines.
 fn configOf(config: Config) dragonfly.limits.Config {

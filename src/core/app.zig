@@ -2581,7 +2581,7 @@ pub fn Server(comptime T: type) type {
                 // otherwise put back the default action of its signal.
                 cancel_signal.keepAfterTestRunner();
                 listener_ours = false;
-                return dragonfly_server.run(siteOf(worker_ctx), worker_ctx.watchdog, listener);
+                return dragonfly_server.run(siteOf(worker_ctx), worker_ctx.watchdog, listener, .{});
             }
 
             for (threads) |*t| {
@@ -2671,7 +2671,12 @@ pub fn Server(comptime T: type) type {
                 // otherwise put back the default action of its signal.
                 cancel_signal.keepAfterTestRunner();
                 listener_ours = false;
-                return dragonfly_server.run(siteOf(worker_ctx), worker_ctx.watchdog, listener);
+                // Pinned, each worker keeps to one of zio's threads.
+                const placing: dragonfly_server.Placing = if (comptime build_options.zio_scheduling == .pinned) placed: {
+                    const zio_placement = @import("zio_placement.zig");
+                    break :placed .{ .placement = zio_placement.placement(), .workers = zio_placement.threads(rt) };
+                } else .{};
+                return dragonfly_server.run(siteOf(worker_ctx), worker_ctx.watchdog, listener, placing);
             }
             workerLoop(worker_ctx);
         }

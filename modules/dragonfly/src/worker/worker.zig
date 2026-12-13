@@ -28,6 +28,12 @@
 //! ceilings count is the server's, in `Shared`: the memory budget and the
 //! number of connections open.
 //!
+//! With a placement that pins (`runtime.Placement`), a worker's accept
+//! loop, its tick and its connections' tasks all run on one thread: its
+//! pools are then that thread's alone and take no lock. The tasks that
+//! cancel a connection or watch its peer run wherever the runtime puts
+//! them; they touch neither pool.
+//!
 //! May import: connection, transport, limits, memory, events, runtime. The rule is enforced by build.zig.
 const std = @import("std");
 const connection = @import("connection");
@@ -74,8 +80,11 @@ pub fn Worker(comptime App: type) type {
         config: limits.Config,
         events: events.Sink,
         shared: *Shared,
-        records: memory.Pool(.shared),
-        buffers: memory.Pool(.shared),
+        placement: runtime.Placement,
+        /// The socket it accepts from, set by the server before it runs.
+        listener: *std.Io.net.Server = undefined,
+        records: memory.Pool,
+        buffers: memory.Pool,
         /// Connections holding buffers now.
         lent: std.atomic.Value(usize) = .init(0),
         shutdown: connection.Shutdown = .{},
@@ -120,7 +129,9 @@ pub fn Worker(comptime App: type) type {
         };
 
         /// `self` and `shared` must not move afterwards.
-        pub fn init(self: *Self, gpa: std.mem.Allocator, io: std.Io, app: *App, config: limits.Config, sink: events.Sink, shared: *Shared) void {
+        pub fn init(self: *Self, gpa: std.mem.Allocator, io: std.Io, app: *App, config: limits.Config, sink: events.Sink, shared: *Shared, placement: runtime.Placement) void {
+            // Pinned, only this worker's thread touches its pools.
+            const sharing: memory.Sharing = if (placement.pins()) .local else .shared;
             self.* = .{
                 .gpa = gpa,
                 .io = io,
@@ -128,6 +139,7 @@ pub fn Worker(comptime App: type) type {
                 .config = config,
                 .events = sink,
                 .shared = shared,
+                .placement = placement,
                 .records = undefined,
                 .buffers = undefined,
             };
@@ -136,25 +148,29 @@ pub fn Worker(comptime App: type) type {
                 .block_bytes = recordBlockBytes(Record),
                 .keep = kept_records,
                 .budget = &shared.budget,
+                .sharing = sharing,
             };
             self.buffers = .{
                 .allocator = gpa,
                 .block_bytes = buffersBlockBytes(config.limits),
                 .keep = kept_buffers,
                 .budget = &shared.budget,
+                .sharing = sharing,
             };
         }
 
         /// Frees the blocks kept. Call once every connection has ended.
         pub fn deinit(self: *Self) void {
+            self.records.handOver();
+            self.buffers.handOver();
             self.records.deinit();
             self.buffers.deinit();
         }
 
-        /// Accepts connections until canceled.
-        pub fn accept(self: *Self, listener: *std.Io.net.Server) void {
+        /// Accepts connections from `listener` until canceled.
+        pub fn accept(self: *Self) void {
             while (true) {
-                const accepted = listener.accept(self.io) catch |err| switch (err) {
+                const accepted = self.listener.accept(self.io) catch |err| switch (err) {
                     error.Canceled => return,
                     // Out of descriptors or kernel memory: wait a little
                     // instead of spinning on the same error.
@@ -184,7 +200,7 @@ pub fn Worker(comptime App: type) type {
                 return self.refuse(accepted, .memory);
             };
             self.join(record);
-            record.group.concurrent(self.io, serve, .{ self, record }) catch {
+            self.placement.startHere(self.io, &record.group, Record, serve, record) catch {
                 self.unlist(record);
                 self.free(record);
                 _ = self.open.fetchSub(1, .seq_cst);
@@ -265,7 +281,8 @@ pub fn Worker(comptime App: type) type {
             return total;
         }
 
-        fn serve(self: *Self, record: *Record) void {
+        fn serve(record: *Record) void {
+            const self = record.worker;
             record.connection.serve();
             const accepted = record.connection.tcp;
             self.unlist(record);
@@ -419,6 +436,14 @@ pub fn Worker(comptime App: type) type {
         pub fn wait(self: *Self) void {
             self.drained.waitUncancelable(self.io);
             self.cancelers.await(self.io) catch {};
+        }
+
+        /// Frees the records left, from the server's task. Call after
+        /// `wait`, once this worker's tick has ended: no task of its own
+        /// is left to touch its pools.
+        pub fn finish(self: *Self) void {
+            self.records.handOver();
+            self.buffers.handOver();
             self.reap();
         }
 

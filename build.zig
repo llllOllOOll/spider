@@ -13,6 +13,9 @@ const IoBackend = enum { threaded, zio };
 const HttpServer = enum { std, dragonfly };
 /// zio's event loop on Linux (`-Dzio_linux_backend`); other systems keep zio's own.
 const ZioLinuxBackend = enum { epoll, io_uring, auto };
+/// How zio shares tasks among its threads (`-Dzio_scheduling`): moved to
+/// whichever is free, or each kept on the thread it started on.
+const ZioScheduling = enum { work_stealing, pinned };
 
 /// Where the templates of an app that declares `spider_templates` come from.
 ///
@@ -410,8 +413,15 @@ pub fn build(b: *std.Build) void {
         "The HTTP server under Server.listen(): std (default) or dragonfly (modules/dragonfly)",
     ) orelse .std;
 
+    const zio_scheduling = b.option(
+        ZioScheduling,
+        "zio_scheduling",
+        "How zio shares tasks among threads: work_stealing (default) or pinned (a task stays on its thread; with -Dserver=dragonfly, one worker per thread)",
+    ) orelse .work_stealing;
+
     const build_options = b.addOptions();
     build_options.addOption(IoBackend, "io_backend", io_backend);
+    build_options.addOption(ZioScheduling, "zio_scheduling", zio_scheduling);
     build_options.addOption(HttpServer, "server", http_server);
     // Whether spider.pg is part of this build (module migrations need it).
     build_options.addOption(bool, "pg", with_pg);
@@ -475,6 +485,7 @@ pub fn build(b: *std.Build) void {
                 .io_uring => "io_uring",
                 .auto => "linux",
             } else null),
+            .scheduling = @as([]const u8, @tagName(zio_scheduling)),
         });
         mod.addImport("zio", zio_dep.module("zio"));
     }

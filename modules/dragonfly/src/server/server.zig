@@ -24,6 +24,10 @@ pub const Listen = union(enum) {
     listener: std.Io.net.Server,
 };
 
+/// Where the server's tasks run, for an embedder whose runtime keeps a
+/// task on its thread (see `Settings.placement`).
+pub const Placement = runtime.Placement;
+
 /// What the server is told besides its configuration.
 pub const Settings = struct {
     listen: Listen,
@@ -32,6 +36,10 @@ pub const Settings = struct {
     /// How many workers serve; each accepts connections and owns the ones
     /// it accepted. 0 counts as 1.
     workers: usize = 1,
+    /// Where the tasks run, when the runtime lets the embedder say: each
+    /// worker then keeps to one thread, worker N on thread N, and shares
+    /// nothing it has to lock. Give as many threads as workers.
+    placement: Placement = .{},
 };
 
 /// Whether each worker gets a listening socket of its own on the port:
@@ -58,6 +66,7 @@ pub fn Server(comptime App: type) type {
         shared: worker.Shared,
         workers: []Worker,
         tasks: []Tasks,
+        placement: runtime.Placement,
         /// Shutdown calls so far.
         signals: std.atomic.Value(u32) = .init(0),
         stopping: std.Io.Event = .unset,
@@ -65,10 +74,11 @@ pub fn Server(comptime App: type) type {
         const Self = @This();
         const Worker = worker.Worker(App);
 
-        /// A worker's two tasks while the server runs.
+        /// A worker's two tasks while the server runs, each alone in its
+        /// group: accepting ends before the worker drains, the tick after.
         const Tasks = struct {
-            accepting: std.Io.Future(void) = undefined,
-            ticking: std.Io.Future(void) = undefined,
+            accepting: std.Io.Group = .init,
+            ticking: std.Io.Group = .init,
         };
 
         /// Opens the listening sockets; `self` must not move afterwards.
@@ -89,8 +99,13 @@ pub fn Server(comptime App: type) type {
                 .shared = .{ .budget = .{ .limit = config.config.limits.memory_bytes } },
                 .workers = workers,
                 .tasks = tasks,
+                .placement = settings.placement,
             };
-            for (workers) |*each| each.init(gpa, io, app, config.config, settings.events, &self.shared);
+            for (workers, tasks, 0..) |*each, *task, index| {
+                each.init(gpa, io, app, config.config, settings.events, &self.shared, settings.placement);
+                each.listener = self.listenerOf(index);
+                task.* = .{};
+            }
         }
 
         /// The sockets the workers accept from: one each where the kernel
@@ -135,12 +150,9 @@ pub fn Server(comptime App: type) type {
             var started: usize = 0;
             errdefer self.stopTasks(started);
             for (self.workers, self.tasks, 0..) |*each, *tasks, index| {
-                tasks.accepting = try self.io.concurrent(Worker.accept, .{ each, self.listenerOf(index) });
-                tasks.ticking = self.io.concurrent(Worker.tick, .{each}) catch |err| {
-                    tasks.accepting.cancel(self.io);
-                    return err;
-                };
+                try self.placement.startOn(self.io, index, &tasks.accepting, Worker, Worker.accept, each);
                 started += 1;
+                try self.placement.startOn(self.io, index, &tasks.ticking, Worker, Worker.tick, each);
             }
             self.stopping.waitUncancelable(self.io);
             runtime.keepCancelSignal();
@@ -152,11 +164,13 @@ pub fn Server(comptime App: type) type {
             for (self.workers) |*each| each.wait();
             runtime.keepCancelSignal();
             for (self.tasks) |*tasks| tasks.ticking.cancel(self.io);
+            for (self.workers) |*each| each.finish();
         }
 
         /// Ends the tasks of the first `started` workers: `run` could not
-        /// start them all.
+        /// start them all. A group with no task ends at once.
         fn stopTasks(self: *Self, started: usize) void {
+            runtime.keepCancelSignal();
             for (self.tasks[0..started]) |*tasks| {
                 tasks.accepting.cancel(self.io);
                 tasks.ticking.cancel(self.io);

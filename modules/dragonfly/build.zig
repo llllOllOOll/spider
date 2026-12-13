@@ -88,6 +88,7 @@ fn addIoTests(
         .optimize = optimize,
         .imports = &.{.{ .name = "zio", .module = zio.module("zio") }},
     });
+    addPinnedTests(b, test_step, modules, target, optimize);
     for (parts) |part| {
         if (!part.io_tests) continue;
         const module = b.createModule(.{
@@ -100,6 +101,39 @@ fn addIoTests(
         module.addImport("test_io", test_io);
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
     }
+}
+
+/// The server once more, on a runtime whose tasks never change thread
+/// and with the placement such a runtime allows (src/test_io/pinned.zig):
+/// a second build of zio, with its scheduling set to pinned.
+fn addPinnedTests(
+    b: *std.Build,
+    test_step: *std.Build.Step,
+    modules: []const *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+) void {
+    const zio = b.lazyDependency("zio", .{
+        .target = target,
+        .optimize = optimize,
+        .scheduling = @as([]const u8, "pinned"),
+    }) orelse return;
+    const test_io = b.createModule(.{
+        .root_source_file = b.path("src/test_io/pinned.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zio", .module = zio.module("zio") }},
+    });
+    const part = parts[indexOf("server")];
+    const module = b.createModule(.{
+        .root_source_file = b.path("src/server/pinned_test.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    for (part.imports) |name| module.addImport(name, modules[indexOf(name)]);
+    for (part.test_imports) |name| module.addImport(name, modules[indexOf(name)]);
+    module.addImport("test_io", test_io);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
 }
 
 fn indexOf(name: []const u8) usize {

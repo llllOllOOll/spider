@@ -39,7 +39,7 @@ const Counting = struct {
 test "a released block is given again, not allocated again" {
     var counting: Counting = .{ .child = std.testing.allocator };
     var budget: Budget = .{ .limit = 1 << 20 };
-    var pool: Pool(.local) = .{ .allocator = counting.allocator(), .block_bytes = 4096, .keep = 4, .budget = &budget };
+    var pool: Pool = .{ .sharing = .local, .allocator = counting.allocator(), .block_bytes = 4096, .keep = 4, .budget = &budget };
     defer pool.deinit();
     const first = pool.acquire().?;
     try std.testing.expectEqual(4096, first.len);
@@ -52,7 +52,7 @@ test "a released block is given again, not allocated again" {
 
 test "the pool refuses a block the budget has no room for" {
     var budget: Budget = .{ .limit = 8192 };
-    var pool: Pool(.local) = .{ .allocator = std.testing.allocator, .block_bytes = 4096, .keep = 4, .budget = &budget };
+    var pool: Pool = .{ .sharing = .local, .allocator = std.testing.allocator, .block_bytes = 4096, .keep = 4, .budget = &budget };
     defer pool.deinit();
     const a = pool.acquire().?;
     const b = pool.acquire().?;
@@ -64,7 +64,7 @@ test "the pool refuses a block the budget has no room for" {
 test "blocks past the ones it keeps go back to the system, and leave the budget" {
     var counting: Counting = .{ .child = std.testing.allocator };
     var budget: Budget = .{ .limit = 1 << 20 };
-    var pool: Pool(.local) = .{ .allocator = counting.allocator(), .block_bytes = 1024, .keep = 2, .budget = &budget };
+    var pool: Pool = .{ .sharing = .local, .allocator = counting.allocator(), .block_bytes = 1024, .keep = 2, .budget = &budget };
     defer pool.deinit();
     var blocks: [5][]u8 = undefined;
     for (&blocks) |*block| block.* = pool.acquire().?;
@@ -75,7 +75,7 @@ test "blocks past the ones it keeps go back to the system, and leave the budget"
     try std.testing.expectEqual(2 * 1024, budget.inUse());
 }
 
-fn churn(pool: *Pool(.shared)) void {
+fn churn(pool: *Pool) void {
     for (0..2000) |_| {
         const block = pool.acquire() orelse continue;
         block[0] = 1;
@@ -85,7 +85,7 @@ fn churn(pool: *Pool(.shared)) void {
 
 test "a shared pool survives many threads at once" {
     var budget: Budget = .{ .limit = 1 << 30 };
-    var pool: Pool(.shared) = .{ .allocator = std.heap.smp_allocator, .block_bytes = 512, .keep = 8, .budget = &budget };
+    var pool: Pool = .{ .allocator = std.heap.smp_allocator, .block_bytes = 512, .keep = 8, .budget = &budget };
     defer pool.deinit();
     var threads: [8]std.Thread = undefined;
     for (&threads) |*thread| thread.* = try std.Thread.spawn(.{}, churn, .{&pool});

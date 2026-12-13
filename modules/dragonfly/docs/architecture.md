@@ -141,9 +141,34 @@ close; nothing a Worker holds is another's.
   accepted it has none waiting, even if another has.
 - **Shutdown** stops every accept loop, drains every Worker under the one
   `drain_ms`, cancels what is left in all of them, and waits for all.
-- **Where a task runs** is the runtime's choice: the server asks
-  `std.Io` for a task and does not place it. A Worker is a share of the
-  server's connections, not a thread.
+- **Where a task runs** is the runtime's choice unless the embedder
+  says otherwise: the server asks `std.Io` for a task and does not place
+  it. A Worker is then a share of the server's connections, not a
+  thread, and its pools take a small lock.
+
+### A Worker on one thread
+
+`std.Io` has no way to say which thread a task starts on, and Dragonfly
+imports no runtime. An embedder whose runtime keeps a task on its thread
+gives `Settings.placement` (`runtime.Placement`): two functions, one that
+starts a task on thread N and one that starts it on the caller's thread.
+With it:
+
+- Worker N's accept loop and tick start on thread N, and every connection
+  starts on the thread of the Worker that accepted it. A connection is
+  served by one thread from accept to close.
+- The Worker's pools (`memory.Pool`, `.local`) take no lock. In a build
+  with safety checks a `.local` pool remembers the thread that uses it
+  and stops the program when another one does: the tests on a pinned
+  runtime (`src/server/pinned_test.zig`) fail on a task that strays.
+- What still crosses threads is what always could: the tasks that cancel
+  a connection and the ones that watch a peer are placed by `std.Io`,
+  and touch the connection's supervision (behind its own lock), never a
+  pool. Shutdown runs on the server's task: it frees a Worker's last
+  records only after that Worker's tick has ended (`Worker.finish`).
+- The embedder gives as many threads as Workers. A placement on a
+  runtime that moves tasks is the embedder's mistake: nothing here can
+  check it but the pool's safety check.
 
 ## A request costs no task
 

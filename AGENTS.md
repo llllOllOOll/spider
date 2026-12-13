@@ -33,6 +33,7 @@ All from the repo root.
 | Unit tests | `zig build test` | — |
 | End-to-end (real sockets) | `zig build test-e2e` | free ephemeral ports (zio, the default backend) |
 | Same, threaded backend | `zig build test-e2e -Dio_backend=threaded` | — |
+| Same, Dragonfly with a worker per thread | `zig build test-e2e -Dserver=dragonfly -Dzio_scheduling=pinned` | zio only |
 | zio integration test | `zig build test-zio-backend` | the step does not exist with `-Dio_backend=threaded` |
 | Postgres wrapper tests | `PG_HOST=127.0.0.1 PG_PORT=5435 PG_USER=postgres PG_PASSWORD=postgres PG_DB=postgres zig build test-pg` | a **disposable** Postgres (see below) |
 | SQL Server module tests | `MSSQL_HOST=127.0.0.1 MSSQL_PORT=1435 MSSQL_PASSWORD='Spider_Test_1' MSSQL_TRUST_SERVER_CERTIFICATE=true zig build test-mssql` | a **disposable** SQL Server: `docker compose -f docker-compose.mssql.yml up -d` (takes ~15 s to accept logins) |
@@ -312,6 +313,11 @@ Per-request memory: `c.arena` (reset between requests on the same connection).
   (fibers, non-blocking sockets, `-Dio_backend=zio`). Anything
   that writes to a socket must use the server's `Io` — a separate Io.Threaded on
   a zio socket gets EAGAIN (this is why hubs are rebound in `listen()`).
+  `-Dzio_scheduling=pinned` builds zio so that a task never changes
+  thread (the default, `work_stealing`, moves them). With
+  `-Dserver=dragonfly` the server then runs one worker per zio thread and
+  each connection stays on the thread that accepted it
+  (`core/zio_placement.zig`); `Config.workers` still sets the count.
 - **SSE/WS hub** (`src/ws/hub.zig`): per-slot `io_mutex` + refcount; the hub never
   closes an fd (handleConnection owns it); a failed write `drop()`s the slot.
   A connection is written through its socket or, on a server that frames

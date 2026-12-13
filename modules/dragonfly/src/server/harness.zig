@@ -5,12 +5,19 @@ const std = @import("std");
 const handler = @import("handler");
 const limits = @import("limits");
 const events = @import("events");
+const runtime = @import("runtime");
 const test_io = @import("test_io");
 const Server = @import("server.zig").Server;
 const Listen = @import("server.zig").Listen;
 
 pub fn io() std.Io {
     return test_io.io();
+}
+
+/// The placement the test runtime allows: none on one that moves tasks.
+fn placement() runtime.Placement {
+    if (!test_io.pins) return .{};
+    return .{ .vtable = &.{ .on = test_io.on, .here = test_io.here } };
 }
 
 pub const hello = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
@@ -32,6 +39,11 @@ pub const App = struct {
     pub fn serve(app: *App, request: *handler.Request, response: *handler.Response) !void {
         const target = request.target;
         if (eql(target, "/hello")) return response.send(200, &.{}, "hello");
+        if (eql(target, "/thread")) {
+            // The thread serving this request, always 20 digits.
+            var text: [20]u8 = undefined;
+            return response.send(200, &.{}, try std.fmt.bufPrint(&text, "{d:0>20}", .{@as(u64, std.Thread.getCurrentId())}));
+        }
         if (eql(target, "/slow")) {
             try request.io.sleep(.fromMilliseconds(300), .awake);
             return response.send(200, &.{}, "slow");
@@ -199,6 +211,7 @@ pub const Running = struct {
             .listen = on,
             .events = .{ .context = &running.recorder, .emitFn = Recorder.emit },
             .workers = workers,
+            .placement = placement(),
         });
         running.task = try io().concurrent(Server(App).run, .{&running.server});
     }

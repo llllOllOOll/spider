@@ -14,3 +14,6 @@ pub fn io() std.Io {
     }
     return runtime.?.io();
 }
+
+/// This runtime moves tasks between threads: the server places none.
+pub const pins = false;
