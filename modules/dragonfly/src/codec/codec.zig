@@ -13,4 +13,6 @@ test {
     _ = @import("h1/head_test.zig");
     _ = @import("h1/body_test.zig");
     _ = @import("h1/response_test.zig");
+    _ = @import("h1/smuggling_test.zig");
+    _ = @import("h1/fuzz_test.zig");
 }

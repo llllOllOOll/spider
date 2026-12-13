@@ -73,3 +73,9 @@ any other import fails to compile.
 4. An incomplete body is never ended as complete.
 5. Shutdown never drops a stream before the drain deadline.
 6. An HTTP/1.1 parse error always closes the connection.
+
+The codec's tests run with every `zig build test`. Its fuzz tests check
+properties for any input (a head is parsed the same whatever prefix
+arrived first; a chunked body decodes the same whatever pieces it
+arrives in; no field can split a response): `zig build fuzz --fuzz=2M`
+in `modules/dragonfly` runs them under Zig's fuzzer.

@@ -54,6 +54,13 @@ pub fn build(b: *std.Build) void {
     for (modules ++ [_]*std.Build.Module{root}) |module| {
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
     }
+
+    // `zig build fuzz --fuzz=<iterations>`: only the codec has fuzz tests,
+    // and the fuzzer refuses a test binary it has nothing to instrument in.
+    // LLVM, because the fuzzer's coverage needs its instrumentation.
+    const fuzz_step = b.step("fuzz", "Run the codec's tests; with --fuzz, fuzz them");
+    const fuzz_test = b.addTest(.{ .root_module = modules[indexOf("codec")], .use_llvm = true });
+    fuzz_step.dependOn(&b.addRunArtifact(fuzz_test).step);
 }
 
 fn indexOf(name: []const u8) usize {
