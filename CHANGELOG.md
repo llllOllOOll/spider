@@ -544,6 +544,15 @@ used.
 
 ### Added
 
+- **Dragonfly, an HTTP server you can build Spider with.** `-Dserver=dragonfly`
+  serves `listen()` through `modules/dragonfly/`, a server on the Zig
+  standard library with a strict HTTP/1.1 codec, a deadline on every wait,
+  a memory and a connection ceiling, canceling one request at a time and a
+  draining shutdown. Routes, middlewares, static files and `onError` run the
+  same code on both servers, and apps change nothing. The default server is
+  unchanged; `-Dzio_scheduling=pinned` with Dragonfly runs one worker per
+  thread. Why it is an option and what would make it the default:
+  `docs/adr/0002-dragonfly-opt-in-server.md`.
 - **The build says which templates are not compiled, and why.** The
   template generator lists each template that renders with the interpreter
   in a release build, grouped by the cause and its file and line

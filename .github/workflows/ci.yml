@@ -47,6 +47,8 @@ jobs:
         run: zig build test-sqlite
       - name: R2, xlsx, QR code
         run: zig build test-r2 test-xlsx test-qrcode
+      - name: Dragonfly, the HTTP server package (and its import rules)
+        run: zig build test-dragonfly
       - name: HTTP client against local servers
         run: zig build test-pacman-local
       # The demos (demos/README.md) build against this Spider; their tests
@@ -72,19 +74,26 @@ jobs:
           test -f "$RUNNER_TEMP/books-win/bin/books.exe"
 
   e2e:
-    name: End to end (${{ matrix.io_backend }})
+    name: End to end (${{ matrix.io_backend }}, ${{ matrix.server }}${{ matrix.scheduling && format(', {0}', matrix.scheduling) || '' }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         io_backend: [threaded, zio]
+        server: [std]
+        # Dragonfly, the opt-in server (docs/adr/0002-dragonfly-opt-in-server.md):
+        # on both backends, and with a worker per zio thread.
+        include:
+          - { io_backend: threaded, server: dragonfly }
+          - { io_backend: zio, server: dragonfly }
+          - { io_backend: zio, server: dragonfly, scheduling: pinned }
     steps:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
       - name: A real listening server
-        run: zig build test-e2e -Dio_backend=${{ matrix.io_backend }}
+        run: zig build test-e2e -Dio_backend=${{ matrix.io_backend }} -Dserver=${{ matrix.server }} ${{ matrix.scheduling && format('-Dzio_scheduling={0}', matrix.scheduling) || '' }}
 
   pg:
     name: PostgreSQL
