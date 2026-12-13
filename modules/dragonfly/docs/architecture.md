@@ -113,6 +113,11 @@ touches a closed descriptor.
 5. Shutdown never drops a stream before the drain deadline.
 6. An HTTP/1.1 parse error always closes the connection.
 
+`src/server/invariants_test.zig` proves each one over real sockets, one
+test per rule named after it. A head refused before any handler ran (a
+parse error, or a Content-Length past the body ceiling) has no stream:
+it emits `head_refused` instead.
+
 The codec's tests run with every `zig build test`. Its fuzz tests check
 properties for any input (a head is parsed the same whatever prefix
 arrived first; a chunked body decodes the same whatever pieces it

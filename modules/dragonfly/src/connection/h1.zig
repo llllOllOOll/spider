@@ -202,7 +202,9 @@ pub fn H1(comptime App: type) type {
             self.start += request_head.len;
             self.body_base = self.start;
             self.current = self.begin(request_head, last) catch {
-                self.answerAndClose(413);
+                // The only refusal of `begin`: a Content-Length past the
+                // body ceiling. No stream ran, so it is a refused head.
+                self.refuseStatus(413);
                 return false;
             };
             _ = self.arena.reset(.{ .retain_with_limit = self.options.limits.request_memory_retain_bytes });
@@ -281,6 +283,10 @@ pub fn H1(comptime App: type) type {
                 error.Quiet => return,
                 else => |head_error| head.status(head_error),
             };
+            self.refuseStatus(status);
+        }
+
+        fn refuseStatus(self: *Self, status: u16) void {
             self.options.events.emit(.{ .head_refused = .{ .status = status } });
             self.answerAndClose(status);
         }
@@ -293,7 +299,10 @@ pub fn H1(comptime App: type) type {
                 .request_version = .http_1_1,
                 .keep_alive = false,
             }) catch return;
-            self.writeAll(&.{self.buffers.write[0..written.len]}) catch {};
+            // Straight to the transport: no response of a request is
+            // pending here, and `current` may not hold one yet.
+            const deadline: runtime.Deadline = .fromNow(self.io, self.options.deadlines.write_ms);
+            self.tcp.writeAll(self.io, &.{self.buffers.write[0..written.len]}, deadline) catch {};
         }
 
         /// Sends a FIN and reads what the peer still sends for a short
