@@ -15,6 +15,7 @@ test {
     _ = @import("failures_test.zig");
     _ = @import("supervision_test.zig");
     _ = @import("memory_test.zig");
+    _ = @import("workers_test.zig");
 }
 
 test "a server answers on the port it listens on, and Shutdown ends it" {
@@ -130,7 +131,7 @@ fn expectSecondRefused(config: @TypeOf(quick), reason: events.RefuseReason) !voi
 
 test "a server serves on a listening socket it is given, TCP or Unix" {
     const tcp_address: std.Io.net.IpAddress = try .parseIp4("127.0.0.1", 0);
-    const tcp = try Running.startListening(quick, try tcp_address.listen(io(), .{ .reuse_address = true }));
+    const tcp = try Running.startListening(quick, try tcp_address.listen(io(), .{ .reuse_address = true }), 1);
     defer tcp.finish();
     var peer = try tcp.connect();
     defer peer.close();
@@ -143,7 +144,7 @@ test "a server serves on a listening socket it is given, TCP or Unix" {
     var path_buffer: [128]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/tmp/{s}/s.sock", .{tmp.sub_path});
     const unix_address: std.Io.net.UnixAddress = try .init(path);
-    const unix = try Running.startListening(quick, try unix_address.listen(io(), .{}));
+    const unix = try Running.startListening(quick, try unix_address.listen(io(), .{}), 1);
     defer unix.finish();
     var unix_peer: harness.Peer = .{ .stream = try unix_address.connect(io()) };
     defer unix_peer.close();

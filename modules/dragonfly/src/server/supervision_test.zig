@@ -83,7 +83,7 @@ test "connections that come and go leave nothing behind" {
     }
     // The tick frees the records of the connections that ended.
     try io().sleep(.fromMilliseconds(100), .awake);
-    try std.testing.expectEqual(0, running.server.worker.open.load(.acquire));
-    try std.testing.expectEqual(null, running.server.worker.finished);
+    try std.testing.expectEqual(0, running.server.connectionsOpen());
+    try std.testing.expectEqual(null, running.server.workers[0].finished);
     try std.testing.expectEqual(50, running.recorder.ended(.completed));
 }

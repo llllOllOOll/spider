@@ -20,7 +20,7 @@ Each part is a folder under `src/` and a Zig module of its own.
 |---|---|
 | `api` | The public API: re-exports `handler`, `server`, `limits` and `events`. |
 | `server` | The process: one configuration, validated before any socket opens and frozen after, the Workers, Shutdown. |
-| `worker` | Accepts connections and owns each one for its whole life (memory, task, socket); at the connection ceiling it closes an idle connection for a new one, and refuses a connection the memory ceiling has no room for. Its tick supervises the requests being served. One Worker for now; one per core later. |
+| `worker` | Accepts connections and owns each one for its whole life (memory, task, socket); at the connection ceiling it closes an idle connection for a new one, and refuses a connection the memory ceiling has no room for. Its tick supervises the requests being served. A server has one or several (`Settings.workers`). |
 | `connection` | The loop of one connection, one implementation per HTTP version behind one surface. |
 | `stream` | One request and its response: an explicit state machine (input half, output half, ended with a cause), the body read on demand, writes with backpressure, Cancel. |
 | `transport` | Bytes and deadlines: read, write, close; every wait takes a deadline. Knows nothing of HTTP. |
@@ -121,6 +121,29 @@ that uses Dragonfly gets the std only.
 - `Settings.listen` is an address to bind, or a listening socket made
   elsewhere (a Unix socket, an inherited descriptor), which the server
   then owns.
+
+## Several workers
+
+A server serves with `Settings.workers` Workers. Each has its own accept
+loop, connections, pools and tick, and owns a connection from accept to
+close; nothing a Worker holds is another's.
+
+- **Accepting.** Bound to an address on Linux, every Worker has a
+  listening socket of its own on the same port and the kernel shares new
+  connections out among them. On other systems, and on a socket the
+  caller opened, the Workers accept from one socket.
+- **What the server counts.** The memory budget and the number of open
+  connections are the server's (`worker.Shared`): the ceilings hold for
+  the Workers together. A place under the connection ceiling is taken
+  before anything else at accept, and given back on every way out.
+- **At the connection ceiling** a Worker makes room among its own
+  connections only: a new connection is refused when the Worker that
+  accepted it has none waiting, even if another has.
+- **Shutdown** stops every accept loop, drains every Worker under the one
+  `drain_ms`, cancels what is left in all of them, and waits for all.
+- **Where a task runs** is the runtime's choice: the server asks
+  `std.Io` for a task and does not place it. A Worker is a share of the
+  server's connections, not a thread.
 
 ## A request costs no task
 

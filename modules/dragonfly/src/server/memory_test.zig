@@ -36,14 +36,13 @@ test "a connection waiting for its next request gives its buffers back, and gets
         try request(peer, "/hello");
     }
     defer for (&peers) |*peer| peer.close();
-    const budget = &running.server.worker.budget;
-    const with_buffers = budget.inUse();
+    const with_buffers = running.server.memoryInUse();
     try std.testing.expect(with_buffers >= peers.len * worker.buffersBlockBytes(config.limits));
 
     try io().sleep(.fromMilliseconds(150), .awake);
-    try std.testing.expectEqual(0, running.server.worker.buffersLent());
+    try std.testing.expectEqual(0, running.server.buffersLent());
     for (&peers) |*peer| try request(peer, "/hello");
-    try std.testing.expectEqual(peers.len, running.server.worker.buffersLent());
+    try std.testing.expectEqual(peers.len, running.server.buffersLent());
 }
 
 test "idle connections fit where their buffers would not" {
@@ -70,22 +69,21 @@ test "idle connections fit where their buffers would not" {
 test "the request memory a connection keeps is counted, and goes back when it closes" {
     const running = try Running.start(frugal());
     defer running.finish();
-    const budget = &running.server.worker.budget;
     var plain = try running.connect();
     try request(&plain, "/hello");
     var keeper = try running.connect();
     try request(&keeper, "/keep");
     try io().sleep(.fromMilliseconds(150), .awake);
     // Both idle, buffers given back: what differs is the memory kept.
-    const kept = running.server.worker.requestMemoryKept();
+    const kept = running.server.requestMemoryKept();
     try std.testing.expect(kept >= 48 * 1024);
-    try std.testing.expect(budget.inUse() >= kept);
+    try std.testing.expect(running.server.memoryInUse() >= kept);
 
     keeper.close();
     plain.close();
     try io().sleep(.fromMilliseconds(250), .awake);
-    try std.testing.expectEqual(0, running.server.worker.requestMemoryKept());
-    try std.testing.expectEqual(0, running.server.worker.open.load(.acquire));
+    try std.testing.expectEqual(0, running.server.requestMemoryKept());
+    try std.testing.expectEqual(0, running.server.connectionsOpen());
 }
 
 test "at the connection ceiling a connection that has waited long gives its place to a new one" {
@@ -107,7 +105,7 @@ test "at the connection ceiling a connection that has waited long gives its plac
     try std.testing.expectEqual(0, running.recorder.refused_count);
     // One of the idle two was closed for it.
     try io().sleep(.fromMilliseconds(100), .awake);
-    try std.testing.expectEqual(2, running.server.worker.open.load(.acquire));
+    try std.testing.expectEqual(2, running.server.connectionsOpen());
 }
 
 test "at the connection ceiling a connection between two requests is not closed for a new one" {

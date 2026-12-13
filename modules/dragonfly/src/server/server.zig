@@ -1,10 +1,18 @@
 //! The server: a configuration checked before any socket opens, the
 //! connections it accepts, and Shutdown.
 //!
+//! It serves with one worker or several (`Settings.workers`). Each worker
+//! accepts for itself: on Linux, bound to an address, every worker has a
+//! listening socket of its own on the same port and the kernel shares the
+//! connections out; elsewhere, and on a socket the caller opened, the
+//! workers accept from one socket.
+//!
 //! May import: worker, limits, memory, events, runtime. The rule is enforced by build.zig.
 const std = @import("std");
+const builtin = @import("builtin");
 const worker = @import("worker");
 const limits = @import("limits");
+const memory = @import("memory");
 const events = @import("events");
 const runtime = @import("runtime");
 
@@ -21,7 +29,14 @@ pub const Settings = struct {
     listen: Listen,
     /// Where its events go.
     events: events.Sink = .{},
+    /// How many workers serve; each accepts connections and owns the ones
+    /// it accepted. 0 counts as 1.
+    workers: usize = 1,
 };
+
+/// Whether each worker gets a listening socket of its own on the port:
+/// where the kernel shares new connections out among them.
+const socket_per_worker = builtin.os.tag == .linux;
 
 /// A server for the application type `App`, whose `serve(*App, *Request,
 /// *Response) !void` answers every request.
@@ -34,60 +49,138 @@ pub const Settings = struct {
 /// ```
 pub fn Server(comptime App: type) type {
     return struct {
+        gpa: std.mem.Allocator,
         io: std.Io,
-        listener: std.Io.net.Server,
+        /// One for every worker, or one they all accept from.
+        listeners: []std.Io.net.Server,
         listening: bool,
         drain_ms: i64,
-        worker: worker.Worker(App),
+        shared: worker.Shared,
+        workers: []Worker,
+        tasks: []Tasks,
         /// Shutdown calls so far.
         signals: std.atomic.Value(u32) = .init(0),
         stopping: std.Io.Event = .unset,
 
         const Self = @This();
+        const Worker = worker.Worker(App);
 
-        /// Opens the listening socket; `self` must not move afterwards.
+        /// A worker's two tasks while the server runs.
+        const Tasks = struct {
+            accepting: std.Io.Future(void) = undefined,
+            ticking: std.Io.Future(void) = undefined,
+        };
+
+        /// Opens the listening sockets; `self` must not move afterwards.
         /// Fails when the address cannot be bound.
         pub fn init(self: *Self, gpa: std.mem.Allocator, io: std.Io, app: *App, config: limits.Valid, settings: Settings) !void {
+            const count = @max(settings.workers, 1);
+            const workers = try gpa.alloc(Worker, count);
+            errdefer gpa.free(workers);
+            const tasks = try gpa.alloc(Tasks, count);
+            errdefer gpa.free(tasks);
+            const listeners = try open(gpa, io, settings.listen, count);
             self.* = .{
+                .gpa = gpa,
                 .io = io,
-                .listener = switch (settings.listen) {
-                    .address => |address| try address.listen(io, .{ .reuse_address = true }),
-                    .listener => |listener| listener,
-                },
+                .listeners = listeners,
                 .listening = true,
                 .drain_ms = config.config.deadlines.drain_ms,
-                .worker = undefined,
+                .shared = .{ .budget = .{ .limit = config.config.limits.memory_bytes } },
+                .workers = workers,
+                .tasks = tasks,
             };
-            self.worker.init(gpa, io, app, config.config, settings.events);
+            for (workers) |*each| each.init(gpa, io, app, config.config, settings.events, &self.shared);
+        }
+
+        /// The sockets the workers accept from: one each where the kernel
+        /// shares connections out, one for all otherwise.
+        fn open(gpa: std.mem.Allocator, io: std.Io, listen: Listen, workers: usize) ![]std.Io.net.Server {
+            const address = switch (listen) {
+                .address => |address| address,
+                .listener => |listener| {
+                    const listeners = try gpa.alloc(std.Io.net.Server, 1);
+                    listeners[0] = listener;
+                    return listeners;
+                },
+            };
+            const listeners = try gpa.alloc(std.Io.net.Server, if (socket_per_worker) workers else 1);
+            errdefer gpa.free(listeners);
+            var opened: usize = 0;
+            errdefer for (listeners[0..opened]) |*listener| listener.deinit(io);
+            // The first socket decides the port when any free one was
+            // asked for; the others bind the same.
+            var bound = address;
+            for (listeners) |*listener| {
+                listener.* = try bound.listen(io, .{ .reuse_address = true });
+                bound = listener.socket.address;
+                opened += 1;
+            }
+            return listeners;
+        }
+
+        fn listenerOf(self: *Self, index: usize) *std.Io.net.Server {
+            return &self.listeners[if (self.listeners.len == 1) 0 else index];
         }
 
         /// The port it listens on.
         pub fn port(self: *const Self) u16 {
-            return self.listener.socket.address.getPort();
+            return self.listeners[0].socket.address.getPort();
         }
 
         /// Serves until Shutdown has finished: accepting stopped and every
-        /// connection ended. Fails when the runtime cannot run the accept
-        /// loop as a task of its own.
+        /// connection ended. Fails when the runtime cannot run a worker's
+        /// accept loop or tick as a task of its own.
         pub fn run(self: *Self) std.Io.ConcurrentError!void {
-            var accepting = try self.io.concurrent(worker.Worker(App).accept, .{ &self.worker, &self.listener });
-            var ticking = self.io.concurrent(worker.Worker(App).tick, .{&self.worker}) catch |err| {
-                accepting.cancel(self.io);
-                return err;
-            };
-            defer {
-                runtime.keepCancelSignal();
-                ticking.cancel(self.io);
+            var started: usize = 0;
+            errdefer self.stopTasks(started);
+            for (self.workers, self.tasks, 0..) |*each, *tasks, index| {
+                tasks.accepting = try self.io.concurrent(Worker.accept, .{ each, self.listenerOf(index) });
+                tasks.ticking = self.io.concurrent(Worker.tick, .{each}) catch |err| {
+                    tasks.accepting.cancel(self.io);
+                    return err;
+                };
+                started += 1;
             }
             self.stopping.waitUncancelable(self.io);
             runtime.keepCancelSignal();
-            accepting.cancel(self.io);
-            self.listener.deinit(self.io);
-            self.listening = false;
+            for (self.tasks) |*tasks| tasks.accepting.cancel(self.io);
+            self.closeListeners();
 
-            self.worker.drain();
-            if (!self.worker.waitDrained(self.drain_ms)) self.worker.cancelLeft();
-            self.worker.wait();
+            for (self.workers) |*each| each.drain();
+            if (!self.drainedWithin(self.drain_ms)) self.cancelLeft();
+            for (self.workers) |*each| each.wait();
+            runtime.keepCancelSignal();
+            for (self.tasks) |*tasks| tasks.ticking.cancel(self.io);
+        }
+
+        /// Ends the tasks of the first `started` workers: `run` could not
+        /// start them all.
+        fn stopTasks(self: *Self, started: usize) void {
+            for (self.tasks[0..started]) |*tasks| {
+                tasks.accepting.cancel(self.io);
+                tasks.ticking.cancel(self.io);
+            }
+        }
+
+        /// Waits for every worker's last connection; false when `ms`
+        /// passed first. The workers share the one deadline.
+        fn drainedWithin(self: *Self, ms: i64) bool {
+            const began: std.Io.Clock.Timestamp = .now(self.io, .awake);
+            for (self.workers) |*each| {
+                const passed = began.durationTo(.now(self.io, .awake)).raw.toMilliseconds();
+                if (!each.waitDrained(@max(ms - passed, 0))) return false;
+            }
+            return true;
+        }
+
+        fn cancelLeft(self: *Self) void {
+            for (self.workers) |*each| each.cancelLeft();
+        }
+
+        fn closeListeners(self: *Self) void {
+            for (self.listeners) |*listener| listener.deinit(self.io);
+            self.listening = false;
         }
 
         /// Shutdown, from any task. The first call stops accepting,
@@ -99,14 +192,41 @@ pub fn Server(comptime App: type) type {
             if (self.signals.fetchAdd(1, .acq_rel) == 0) {
                 self.stopping.set(self.io);
             } else {
-                self.worker.cancelLeft();
+                self.cancelLeft();
             }
+        }
+
+        /// Connections open now, in every worker.
+        pub fn connectionsOpen(self: *const Self) u32 {
+            return self.shared.connections.load(.acquire);
+        }
+
+        /// Connections holding buffers now.
+        pub fn buffersLent(self: *const Self) usize {
+            var total: usize = 0;
+            for (self.workers) |*each| total += each.buffersLent();
+            return total;
+        }
+
+        /// Request memory the open connections keep between requests.
+        pub fn requestMemoryKept(self: *Self) usize {
+            var total: usize = 0;
+            for (self.workers) |*each| total += each.requestMemoryKept();
+            return total;
+        }
+
+        /// Bytes held of `limits.memory_bytes`.
+        pub fn memoryInUse(self: *const Self) u64 {
+            return self.shared.budget.inUse();
         }
 
         /// Frees what `init` took. Call after `run` returned.
         pub fn deinit(self: *Self) void {
-            if (self.listening) self.listener.deinit(self.io);
-            self.worker.deinit();
+            if (self.listening) self.closeListeners();
+            for (self.workers) |*each| each.deinit();
+            self.gpa.free(self.listeners);
+            self.gpa.free(self.tasks);
+            self.gpa.free(self.workers);
         }
     };
 }

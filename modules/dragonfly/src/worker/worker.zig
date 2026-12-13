@@ -23,6 +23,11 @@
 //! has waited long for its next request (its buffers given back); it is
 //! refused when there is none.
 //!
+//! A server has one worker or several. Each has its own connections,
+//! pools, tick and accept loop, so they contend for little; what the
+//! ceilings count is the server's, in `Shared`: the memory budget and the
+//! number of connections open.
+//!
 //! May import: connection, transport, limits, memory, events, runtime. The rule is enforced by build.zig.
 const std = @import("std");
 const connection = @import("connection");
@@ -50,6 +55,13 @@ fn recordBlockBytes(comptime Record: type) usize {
     return @sizeOf(Record) + @alignOf(Record);
 }
 
+/// What the workers of one server count together.
+pub const Shared = struct {
+    budget: memory.Budget,
+    /// Connections open in every worker, against `limits.connections`.
+    connections: std.atomic.Value(u32) = .init(0),
+};
+
 /// Free blocks each pool keeps for the next connections.
 const kept_buffers = 64;
 const kept_records = 256;
@@ -61,7 +73,7 @@ pub fn Worker(comptime App: type) type {
         app: *App,
         config: limits.Config,
         events: events.Sink,
-        budget: memory.Budget,
+        shared: *Shared,
         records: memory.Pool(.shared),
         buffers: memory.Pool(.shared),
         /// Connections holding buffers now.
@@ -78,7 +90,11 @@ pub fn Worker(comptime App: type) type {
         finished: ?*Record = null,
         /// A std.Io lock: Shutdown calls into the runtime while holding it.
         lock: std.Io.Mutex = .init,
+        /// Its own connections, for Shutdown: the ceiling counts the
+        /// server's (`Shared.connections`).
         open: std.atomic.Value(u32) = .init(0),
+        /// Connections it has served since it started.
+        accepted: std.atomic.Value(u64) = .init(0),
         /// Set when Shutdown has begun and no connection is left.
         drained: std.Io.Event = .unset,
 
@@ -103,15 +119,15 @@ pub fn Worker(comptime App: type) type {
             next: ?*Record = null,
         };
 
-        /// `self` must not move afterwards: the pool points at its budget.
-        pub fn init(self: *Self, gpa: std.mem.Allocator, io: std.Io, app: *App, config: limits.Config, sink: events.Sink) void {
+        /// `self` and `shared` must not move afterwards.
+        pub fn init(self: *Self, gpa: std.mem.Allocator, io: std.Io, app: *App, config: limits.Config, sink: events.Sink, shared: *Shared) void {
             self.* = .{
                 .gpa = gpa,
                 .io = io,
                 .app = app,
                 .config = config,
                 .events = sink,
-                .budget = .{ .limit = config.limits.memory_bytes },
+                .shared = shared,
                 .records = undefined,
                 .buffers = undefined,
             };
@@ -119,13 +135,13 @@ pub fn Worker(comptime App: type) type {
                 .allocator = gpa,
                 .block_bytes = recordBlockBytes(Record),
                 .keep = kept_records,
-                .budget = &self.budget,
+                .budget = &shared.budget,
             };
             self.buffers = .{
                 .allocator = gpa,
                 .block_bytes = buffersBlockBytes(config.limits),
                 .keep = kept_buffers,
-                .budget = &self.budget,
+                .budget = &shared.budget,
             };
         }
 
@@ -153,7 +169,10 @@ pub fn Worker(comptime App: type) type {
 
         fn take(self: *Self, accepted: std.Io.net.Stream) void {
             self.reap();
-            if (self.open.load(.acquire) >= self.config.limits.connections and !self.closeOneIdle()) {
+            // Its place is counted before anything else, so the workers
+            // together never pass the ceiling by more than the connections
+            // on their way out.
+            if (self.shared.connections.fetchAdd(1, .seq_cst) >= self.config.limits.connections and !self.closeOneIdle()) {
                 return self.refuse(accepted, .connections);
             }
             const block = self.records.acquire() orelse return self.refuse(accepted, .memory);
@@ -176,7 +195,8 @@ pub fn Worker(comptime App: type) type {
         /// Ends one connection that has waited long for its next request,
         /// to make room at the connection ceiling; false when none has. Its place
         /// is free a moment later, so the count may pass the ceiling by the
-        /// connections on their way out.
+        /// connections on their way out. A worker looks at its own
+        /// connections only.
         fn closeOneIdle(self: *Self) bool {
             self.lock.lockUncancelable(self.io);
             defer self.lock.unlock(self.io);
@@ -202,7 +222,7 @@ pub fn Worker(comptime App: type) type {
                     .shutdown = &self.shutdown,
                     .canceler = .{ .context = record, .cancel = cancelAsked },
                     .lender = .{ .context = record, .borrow = borrowBuffers, .giveBack = takeBuffersBack },
-                    .budget = &self.budget,
+                    .budget = &self.shared.budget,
                 },
                 .buffers = .none,
                 .arena = &record.arena,
@@ -253,6 +273,7 @@ pub fn Worker(comptime App: type) type {
             // Listed as finished, the record is the worker's: not touched
             // here again.
             self.listFinished(record);
+            _ = self.shared.connections.fetchSub(1, .seq_cst);
             if (self.open.fetchSub(1, .seq_cst) == 1 and self.shutdown.draining.load(.seq_cst)) self.drained.set(self.io);
         }
 
@@ -304,6 +325,7 @@ pub fn Worker(comptime App: type) type {
         }
 
         fn refuse(self: *Self, accepted: std.Io.net.Stream, reason: events.RefuseReason) void {
+            _ = self.shared.connections.fetchSub(1, .seq_cst);
             accepted.close(self.io);
             self.events.emit(.{ .connection_refused = .{ .reason = reason } });
         }
@@ -311,6 +333,7 @@ pub fn Worker(comptime App: type) type {
         /// Counts the connection and lists it for Shutdown.
         fn join(self: *Self, record: *Record) void {
             _ = self.open.fetchAdd(1, .seq_cst);
+            _ = self.accepted.fetchAdd(1, .monotonic);
             self.lock.lockUncancelable(self.io);
             defer self.lock.unlock(self.io);
             record.next = self.live;
@@ -359,7 +382,7 @@ pub fn Worker(comptime App: type) type {
         fn free(self: *Self, record: *Record) void {
             takeBuffersBack(record);
             record.arena.deinit();
-            self.budget.release(record.connection.memory_kept.load(.acquire));
+            self.shared.budget.release(record.connection.memory_kept.load(.acquire));
             self.records.release(record.block);
         }
 

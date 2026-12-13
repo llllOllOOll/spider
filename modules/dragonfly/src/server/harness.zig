@@ -180,29 +180,35 @@ pub const Running = struct {
     stopped: bool = false,
 
     pub fn start(config: limits.Config) !*Running {
+        return startWorkers(config, 1);
+    }
+
+    /// A server with `workers` workers, on a port of its own.
+    pub fn startWorkers(config: limits.Config, workers: usize) !*Running {
         const running = try std.testing.allocator.create(Running);
         errdefer std.testing.allocator.destroy(running);
         running.* = .{};
         const address: std.Io.net.IpAddress = try .parseIp4("127.0.0.1", 0);
-        try running.startOn(config, .{ .address = address });
+        try running.startOn(config, .{ .address = address }, workers);
         return running;
     }
 
     /// Like `start`, on the socket `on` says.
-    pub fn startOn(running: *Running, config: limits.Config, on: Listen) !void {
+    pub fn startOn(running: *Running, config: limits.Config, on: Listen, workers: usize) !void {
         try running.server.init(std.testing.allocator, io(), &running.app, try limits.validate(config), .{
             .listen = on,
             .events = .{ .context = &running.recorder, .emitFn = Recorder.emit },
+            .workers = workers,
         });
         running.task = try io().concurrent(Server(App).run, .{&running.server});
     }
 
     /// A server on a socket the test opened.
-    pub fn startListening(config: limits.Config, listener: std.Io.net.Server) !*Running {
+    pub fn startListening(config: limits.Config, listener: std.Io.net.Server, workers: usize) !*Running {
         const running = try std.testing.allocator.create(Running);
         errdefer std.testing.allocator.destroy(running);
         running.* = .{};
-        try running.startOn(config, .{ .listener = listener });
+        try running.startOn(config, .{ .listener = listener }, workers);
         return running;
     }
 

@@ -28,7 +28,11 @@ pub fn run(site: app.Site, watchdog: *Watchdog, listener: std.Io.net.Server) !vo
         return err;
     };
     var server: dragonfly.server.Server(Adapter) = undefined;
-    try server.init(site.gpa, site.io, &adapter, config, .{ .listen = .{ .listener = listener } });
+    try server.init(site.gpa, site.io, &adapter, config, .{
+        .listen = .{ .listener = listener },
+        // One unless the app asks: several accept from the one socket.
+        .workers = site.config.workers orelse 1,
+    });
     defer server.deinit();
     try server.run();
 }
