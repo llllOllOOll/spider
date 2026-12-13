@@ -17,6 +17,9 @@ pub const Limits = struct {
     /// the connection; past them, it closes.
     drain_bytes: u64 = 64 * 1024,
     requests_per_connection: u32 = 1000,
+    /// What a request arena keeps for the next request; the rest of a
+    /// large request's memory goes back at its end.
+    request_memory_retain_bytes: usize = 64 * 1024,
     /// Connections open at once, all Workers together.
     connections: u32 = 10_000,
 };

@@ -20,19 +20,12 @@
 //!   cause of the end even when the handler swallowed it.
 const std = @import("std");
 const handler = @import("handler");
+const events = @import("events");
 
 pub const ExchangeError = error{ PeerGone, Timeout, Canceled, BodyTooLarge, MalformedBody, InvalidResponse };
 
-/// Why a stream ended.
-pub const Cause = enum(u8) {
-    completed,
-    handler_failed,
-    peer_gone,
-    timeout,
-    canceled,
-    body_too_large,
-    malformed_body,
-};
+/// Why a stream ended: the events' list, so there is one copy of it.
+pub const Cause = events.EndCause;
 
 pub const End = struct {
     cause: Cause,

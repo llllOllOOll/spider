@@ -2,8 +2,26 @@
 //!
 //! May import: nothing. The rule is enforced by build.zig.
 
+/// Why a request ended.
+pub const EndCause = enum(u8) {
+    completed,
+    handler_failed,
+    peer_gone,
+    timeout,
+    canceled,
+    body_too_large,
+    malformed_body,
+};
+
 /// Something the server reports. Slices are lent for the call only.
 pub const Event = union(enum) {
+    /// A request ended; `status` is the response's, 0 when none was sent.
+    request_ended: struct { target: []const u8, status: u16, cause: EndCause },
+    /// A head refused before any handler ran (400, 413, 414, 431, 501, 505).
+    head_refused: struct { status: u16 },
+    /// Fields the handler set that the server owns (hop-by-hop, framing)
+    /// were left out of the response.
+    fields_dropped: struct { target: []const u8, count: usize },
     /// A canceled handler did not return within its grace period. The
     /// server keeps waiting for it: its memory cannot be freed before.
     handler_stuck: struct { target: []const u8 },

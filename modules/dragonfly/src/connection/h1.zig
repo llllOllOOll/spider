@@ -77,6 +77,7 @@ pub fn H1(comptime App: type) type {
 
         /// The state of the request being served.
         const Current = struct {
+            target: []const u8,
             version: head.Version,
             head_request: bool,
             keep_alive: bool,
@@ -89,6 +90,8 @@ pub fn H1(comptime App: type) type {
             /// A response head waiting in `buffers.write`, sent with the
             /// first body bytes.
             head_len: usize = 0,
+            /// The response's status, 0 until its head is written.
+            status: u16 = 0,
             /// When the body's first read began, and the bytes read since,
             /// for the minimum body rate.
             body_started: ?std.Io.Clock.Timestamp = null,
@@ -133,10 +136,15 @@ pub fn H1(comptime App: type) type {
                 self.answerAndClose(413);
                 return false;
             };
-            _ = self.arena.reset(.retain_capacity);
+            _ = self.arena.reset(.{ .retain_with_limit = self.options.limits.request_memory_retain_bytes });
 
             var exchange: stream.Stream(Self) = .{ .exchange = self };
             const end = self.runStream(&exchange, self.handlerRequest(request_head));
+            self.options.events.emit(.{ .request_ended = .{
+                .target = self.current.target,
+                .status = self.current.status,
+                .cause = end.cause,
+            } });
             if (!end.keep_alive or !self.current.keep_alive) return false;
             return self.drainBody();
         }
@@ -144,6 +152,7 @@ pub fn H1(comptime App: type) type {
         fn begin(self: *Self, request_head: head.Head, last: bool) body.Error!Current {
             const http_1_1 = request_head.version == .http_1_1;
             return .{
+                .target = request_head.target,
                 .version = request_head.version,
                 .head_request = std.mem.eql(u8, request_head.method, "HEAD"),
                 .keep_alive = !last and !self.tooOld() and wantsKeepAlive(request_head),
@@ -203,6 +212,7 @@ pub fn H1(comptime App: type) type {
                 error.Quiet => return,
                 else => |head_error| head.status(head_error),
             };
+            self.options.events.emit(.{ .head_refused = .{ .status = status } });
             self.answerAndClose(status);
         }
 
@@ -247,6 +257,10 @@ pub fn H1(comptime App: type) type {
                 .head_request = self.current.head_request,
                 .keep_alive = self.current.keep_alive,
             }) catch return error.InvalidResponse;
+            if (written.dropped > 0) {
+                self.options.events.emit(.{ .fields_dropped = .{ .target = self.current.target, .count = written.dropped } });
+            }
+            self.current.status = status;
             self.current.framing = written.framing;
             self.current.keep_alive = written.keep_alive;
             self.current.head_len = written.len;

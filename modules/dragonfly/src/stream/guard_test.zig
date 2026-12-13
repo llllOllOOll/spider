@@ -120,6 +120,7 @@ const Recorder = struct {
                 std.testing.expectEqualStrings("/slow", stuck.target) catch unreachable;
                 recorder.stuck += 1;
             },
+            else => {},
         }
     }
 };

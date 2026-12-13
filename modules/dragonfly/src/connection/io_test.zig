@@ -7,6 +7,7 @@ const stream = @import("stream");
 const codec = @import("codec");
 const transport = @import("transport");
 const limits = @import("limits");
+const events = @import("events");
 const test_io = @import("test_io");
 const H1 = @import("h1.zig").H1;
 const Options = @import("h1.zig").Options;
@@ -22,6 +23,11 @@ const App = struct {
         if (eql(target, "/hello")) return response.send(200, &.{.{ .name = "Content-Type", .value = "text/plain" }}, "hello");
         if (eql(target, "/echo")) return echo(request, response);
         if (eql(target, "/fail")) return error.DatabaseDown;
+        if (eql(target, "/big-arena")) {
+            _ = try request.arena.alloc(u8, 1024 * 1024);
+            return response.send(200, &.{}, "");
+        }
+        if (eql(target, "/drops")) return response.send(200, &.{ .{ .name = "Connection", .value = "upgrade" }, .{ .name = "Upgrade", .value = "x" } }, "");
         if (eql(target, "/bad-field")) return response.send(200, &.{.{ .name = "X-Split", .value = "a\r\nb" }}, "");
         if (eql(target, "/pieces")) {
             try response.start(200, &.{}, null);
@@ -52,6 +58,9 @@ const App = struct {
 const Server = struct {
     options: Options,
     shutdown: stream.Trigger = .{},
+    /// The arena's capacity when the connection ended.
+    arena_capacity: usize = 0,
+    recorder: Recorder = .{},
 
     fn run(server: *Server, accepted: std.Io.net.Stream) void {
         var app: App = .{};
@@ -63,6 +72,7 @@ const Server = struct {
         defer arena.deinit();
         var options = server.options;
         options.shutdown = &server.shutdown;
+        options.events = .{ .context = &server.recorder, .emitFn = Recorder.emit };
         var connection: H1(App) = .{
             .io = io(),
             .tcp = .{ .stream = accepted },
@@ -72,6 +82,35 @@ const Server = struct {
             .arena = &arena,
         };
         connection.serve();
+        server.arena_capacity = arena.queryCapacity();
+    }
+};
+
+/// The events of one connection, in order. Their slices are lent for the
+/// call only, so the targets are copied.
+const Recorder = struct {
+    seen: [16]events.Event = undefined,
+    targets: [16][32]u8 = undefined,
+    count: usize = 0,
+
+    fn emit(context: ?*anyopaque, event: events.Event) void {
+        const recorder: *Recorder = @ptrCast(@alignCast(context.?));
+        if (recorder.count == recorder.seen.len) return;
+        var kept = event;
+        switch (kept) {
+            .request_ended => |*ended| ended.target = recorder.keep(ended.target),
+            .fields_dropped => |*dropped| dropped.target = recorder.keep(dropped.target),
+            .handler_stuck => |*stuck| stuck.target = recorder.keep(stuck.target),
+            .head_refused => {},
+        }
+        recorder.seen[recorder.count] = kept;
+        recorder.count += 1;
+    }
+
+    fn keep(recorder: *Recorder, target: []const u8) []const u8 {
+        const copy = &recorder.targets[recorder.count];
+        @memcpy(copy[0..target.len], target);
+        return copy[0..target.len];
     }
 };
 
@@ -305,4 +344,38 @@ test "a body slower than the minimum rate is cut after its grace period" {
     }
     try client.expectClosed();
     try std.testing.expect(start.durationTo(.now(io(), .awake)).raw.toMilliseconds() < 2500);
+}
+
+test "the request arena keeps no more than its ceiling after a large request" {
+    var server = serverWith(small, .{});
+    const client = try Client.open(&server);
+    errdefer client.close();
+    try client.send("GET /big-arena HTTP/1.1\r\nHost: a\r\n\r\n");
+    try client.expect("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    try client.send("GET /hello HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n");
+    try client.expect("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello");
+    try client.expectClosed();
+    client.close();
+    try std.testing.expect(server.arena_capacity <= small.request_memory_retain_bytes);
+}
+
+test "every request, refused head and dropped field is an event" {
+    var server = serverWith(small, .{});
+    const client = try Client.open(&server);
+    errdefer client.close();
+    try client.send("GET /hello HTTP/1.1\r\nHost: a\r\n\r\nGET /drops HTTP/1.1\r\nHost: a\r\n\r\nGET /fail HTTP/1.1\r\nHost: a\r\n\r\nBAD\r\n\r\n");
+    const drops = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    const failed = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n";
+    const refused = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    try client.expect(hello_response ++ drops ++ failed ++ refused);
+    try client.expectClosed();
+    client.close();
+    const seen = server.recorder.seen[0..server.recorder.count];
+    try std.testing.expectEqual(5, seen.len);
+    try std.testing.expectEqualDeep(events.Event{ .request_ended = .{ .target = "/hello", .status = 200, .cause = .completed } }, seen[0]);
+    try std.testing.expectEqualDeep(events.Event{ .fields_dropped = .{ .target = "/drops", .count = 2 } }, seen[1]);
+    try std.testing.expectEqual(events.EndCause.completed, seen[2].request_ended.cause);
+    try std.testing.expectEqual(events.EndCause.handler_failed, seen[3].request_ended.cause);
+    try std.testing.expectEqual(500, seen[3].request_ended.status);
+    try std.testing.expectEqual(400, seen[4].head_refused.status);
 }
