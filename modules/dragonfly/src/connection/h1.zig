@@ -109,6 +109,12 @@ pub fn H1(comptime App: type) type {
         end: usize = 0,
         body_base: usize = 0,
         state: std.atomic.Value(State) = .init(.busy),
+        /// Set by Shutdown before it ends the connection's waits: an end of
+        /// stream that follows is Shutdown's, not the peer's.
+        interrupted: std.atomic.Value(bool) = .init(false),
+        /// Pulled when the peer goes away while a handler runs.
+        peer: stream.Trigger = .{},
+        peer_gone: bool = false,
         /// When the connection was accepted, for `connection_age_ms`.
         born: std.Io.Clock.Timestamp = undefined,
         current: Current = undefined,
@@ -162,6 +168,7 @@ pub fn H1(comptime App: type) type {
 
         /// The drain deadline passed: ends every wait of the connection.
         pub fn interrupt(self: *Self) void {
+            self.interrupted.store(true, .seq_cst);
             self.tcp.shutdownReceive(self.io);
         }
 
@@ -216,6 +223,7 @@ pub fn H1(comptime App: type) type {
                 .status = self.current.status,
                 .cause = end.cause,
             } });
+            if (self.peer_gone) return false;
             if (!end.keep_alive or !self.current.keep_alive) return false;
             return self.drainBody();
         }
@@ -250,13 +258,49 @@ pub fn H1(comptime App: type) type {
 
         fn runStream(self: *Self, exchange: *stream.Stream(Self), request: handler.Request) stream.End {
             const deadlines = self.options.deadlines;
-            const guard: stream.Guard = .{
+            var guard: stream.Guard = .{
                 .deadline = if (deadlines.request_ms) |ms| (runtime.Deadline.fromNow(self.io, ms)).at else null,
                 .trigger = &self.options.shutdown.trigger,
                 .grace = .{ .raw = .fromMilliseconds(deadlines.cancel_grace_ms), .clock = .awake },
                 .events = self.options.events,
+                .peer = null,
             };
+            var watch = self.startPeerWatch();
+            defer if (watch) |*task| task.cancel(self.io);
+            if (watch != null) guard.peer = &self.peer;
             return stream.runGuarded(exchange, self.io, self.app, request, guard) catch exchange.run(self.app, request);
+        }
+
+        /// While the handler runs and the request has nothing left to
+        /// read, a task of its own watches the socket without taking
+        /// anything from it (a peek): an end of stream means the peer went
+        /// away and cancels the handler; bytes are the next request, left
+        /// where they are, and end the watch. A read would race its own
+        /// cancelation, and could lose the bytes it took. With a body left,
+        /// the bytes on the socket are the handler's to read.
+        fn startPeerWatch(self: *Self) ?std.Io.Future(void) {
+            if (!self.current.body.ended() or self.start != self.end) return null;
+            self.peer = .{};
+            self.peer_gone = false;
+            return self.io.concurrent(watchPeer, .{self}) catch null;
+        }
+
+        fn watchPeer(self: *Self) void {
+            while (true) {
+                // The watch lasts as long as the handler, which has its
+                // own deadlines; each read is bounded all the same.
+                const deadline: runtime.Deadline = .fromNow(self.io, self.options.deadlines.idle_ms);
+                self.tcp.peek(self.io, deadline) catch |err| switch (err) {
+                    error.Timeout => continue,
+                    error.EndOfStream, error.Reset => {
+                        if (self.interrupted.load(.seq_cst)) return;
+                        self.peer_gone = true;
+                        return self.peer.pull(self.io, .peer_gone);
+                    },
+                    error.Canceled, error.DeadlineUnavailable, error.Failed => return,
+                };
+                return;
+            }
         }
 
         /// Reads and drops what the handler left of the body, up to
@@ -310,6 +354,9 @@ pub fn H1(comptime App: type) type {
         fn closeGracefully(self: *Self) void {
             self.state.store(.closing, .seq_cst);
             self.tcp.shutdownSend(self.io);
+            // Closing, then the check: a Shutdown that began meanwhile
+            // missed this connection in its sweep, and cuts the linger here.
+            if (self.draining()) self.tcp.shutdownReceive(self.io);
             const deadline: runtime.Deadline = .fromNow(self.io, self.options.deadlines.linger_ms);
             var discard: [512]u8 = undefined;
             while (true) _ = self.tcp.read(self.io, &discard, deadline) catch break;

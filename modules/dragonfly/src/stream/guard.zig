@@ -36,6 +36,9 @@ pub const Guard = struct {
     /// When the request must be over; null for no deadline.
     deadline: ?std.Io.Clock.Timestamp,
     trigger: *Trigger,
+    /// The connection's own trigger (the peer went away); null when the
+    /// connection does not watch its peer.
+    peer: ?*Trigger = null,
     /// How long a canceled handler has to return before it is reported stuck.
     grace: std.Io.Clock.Duration,
     events: events.Sink = .{},
@@ -47,12 +50,13 @@ const First = union(enum) {
     handler: bool,
     deadline: std.Io.Cancelable!void,
     trigger: std.Io.Cancelable!void,
+    peer: std.Io.Cancelable!void,
 };
 
 /// Runs the handler of `stream` (an exchange.Stream) under `guard`. Fails
 /// only when the runtime cannot run the handler as a task of its own.
 pub fn runGuarded(stream: anytype, io: std.Io, app: anytype, request: handler.Request, guard: Guard) error{ConcurrencyUnavailable}!exchange.End {
-    var buffer: [3]First = undefined;
+    var buffer: [4]First = undefined;
     var select: std.Io.Select(First) = .init(io, &buffer);
     const serve = struct {
         fn serve(s: @TypeOf(stream), a: @TypeOf(app), r: handler.Request) bool {
@@ -70,6 +74,7 @@ pub fn runGuarded(stream: anytype, io: std.Io, app: anytype, request: handler.Re
         },
         .deadline => stream.cancel(error.Timeout),
         .trigger => stream.cancel(guard.trigger.failure()),
+        .peer => stream.cancel(guard.peer.?.failure()),
     }
     return stream.close(cancelWithGrace(&select, io, guard, request.target));
 }
@@ -88,6 +93,7 @@ fn awaitHandler(select: *std.Io.Select(First)) bool {
 fn watch(select: *std.Io.Select(First), io: std.Io, guard: Guard) std.Io.ConcurrentError!void {
     if (guard.deadline) |deadline| try select.concurrent(.deadline, sleepUntil, .{ io, deadline });
     try select.concurrent(.trigger, std.Io.Event.wait, .{ &guard.trigger.event, io });
+    if (guard.peer) |peer| try select.concurrent(.peer, std.Io.Event.wait, .{ &peer.event, io });
 }
 
 fn sleepUntil(io: std.Io, deadline: std.Io.Clock.Timestamp) std.Io.Cancelable!void {

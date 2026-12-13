@@ -118,6 +118,19 @@ test per rule named after it. A head refused before any handler ran (a
 parse error, or a Content-Length past the body ceiling) has no stream:
 it emits `head_refused` instead.
 
+`src/server/failures_test.zig` is the failure matrix of HTTP/1.1: in
+each state of a connection (idle, reading a head, a handler running, a
+body being read, a response streaming, a body being drained, lingering)
+one failure at a time (the peer goes away, a deadline passes, Shutdown
+cancels, the handler fails, memory runs out), and after each one the
+rules above still hold and the server still serves.
+
+While a handler runs and its request has nothing left to read, the
+connection watches its socket with a peek, which takes nothing: the end
+of the stream cancels the handler (`peer_gone`); bytes are the next
+request and stay in the socket. A read could lose bytes to its own
+cancelation.
+
 The codec's tests run with every `zig build test`. Its fuzz tests check
 properties for any input (a head is parsed the same whatever prefix
 arrived first; a chunked body decodes the same whatever pieces it

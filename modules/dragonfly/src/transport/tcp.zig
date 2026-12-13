@@ -41,6 +41,25 @@ pub const Tcp = struct {
         return result.data_len;
     }
 
+    /// Waits until the peer has sent a byte, without taking it: the bytes
+    /// stay for the next read. A wait canceled midway loses nothing.
+    pub fn peek(tcp: Tcp, io: std.Io, deadline: runtime.Deadline) Error!void {
+        var byte: [1]u8 = undefined;
+        var message: [1]std.Io.net.IncomingMessage = .{.init};
+        const operation: std.Io.Operation = .{ .net_receive = .{
+            .socket_handle = tcp.stream.socket.handle,
+            .message_buffer = &message,
+            .data_buffer = &byte,
+            .flags = .{ .peek = true },
+        } };
+        const result = (try operate(io, operation, deadline)).net_receive;
+        if (result[0]) |err| return switch (err) {
+            error.ConnectionResetByPeer => error.Reset,
+            else => error.Failed,
+        };
+        if (result[1] == 0 or message[0].data.len == 0) return error.EndOfStream;
+    }
+
     /// Writes every byte of `parts`, in order, waiting until `deadline` at
     /// most for all of them.
     pub fn writeAll(tcp: Tcp, io: std.Io, parts: []const []const u8, deadline: runtime.Deadline) Error!void {

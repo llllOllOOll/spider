@@ -96,6 +96,18 @@ test "a trigger (peer gone, Shutdown) cancels the handler, with its cause" {
     }
 }
 
+test "the connection's own trigger cancels the handler as well as the shared one" {
+    var fake: Fake = .{};
+    var app: Sleeper = .{};
+    var shared: guard.Trigger = .{};
+    var own: guard.Trigger = .{};
+    var puller = try io.concurrent(pullLater, .{ &own, .peer_gone });
+    defer puller.cancel(io);
+    const end = try runGuarded(&fake, &app, .{ .deadline = null, .trigger = &shared, .peer = &own, .grace = grace });
+    try std.testing.expectEqual(exchange.Cause.peer_gone, end.cause);
+    try std.testing.expect(app.canceled);
+}
+
 test "a handler that does not wait can ask whether it was canceled" {
     const Computer = struct {
         pub fn serve(_: *@This(), request: *handler.Request, _: *handler.Response) !void {

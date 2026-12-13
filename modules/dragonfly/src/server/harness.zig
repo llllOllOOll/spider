@@ -43,6 +43,19 @@ pub const App = struct {
         if (eql(target, "/read")) return app.readAll(request, response);
         if (eql(target, "/big")) return big(response);
         if (eql(target, "/stubborn")) return app.stubborn(request, response);
+        if (eql(target, "/huge")) {
+            // Far past any memory: the allocation fails.
+            _ = try request.arena.alloc(u8, 1 << 46);
+            return response.send(200, &.{}, "");
+        }
+        if (eql(target, "/read-fail")) {
+            var buffer: [4]u8 = undefined;
+            _ = try request.body.read(&buffer);
+            return error.DatabaseDown;
+        }
+        if (eql(target, "/drip")) return drip(request, response, false);
+        if (eql(target, "/drip-fail")) return drip(request, response, true);
+        if (eql(target, "/ignore-body")) return response.send(200, &.{}, "ignored");
         return response.send(404, &.{}, "");
     }
 
@@ -67,6 +80,18 @@ pub const App = struct {
         const piece: [64 * 1024]u8 = @splat('x');
         try response.start(200, &.{}, null);
         for (0..256) |_| try response.write(&piece);
+        return response.end();
+    }
+
+    /// A streamed response, a piece every 20 ms for a minute; with `fail`,
+    /// the handler fails after three pieces.
+    fn drip(request: *handler.Request, response: *handler.Response, fail: bool) !void {
+        try response.start(200, &.{}, null);
+        for (0..3000) |piece| {
+            if (fail and piece == 3) return error.DatabaseDown;
+            try response.write("drop\n");
+            try request.io.sleep(.fromMilliseconds(20), .awake);
+        }
         return response.end();
     }
 

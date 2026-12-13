@@ -116,3 +116,26 @@ test "the peer is the client's address" {
     try std.testing.expectEqual(std.Io.net.IpAddress{ .ip4 = .{ .bytes = .{ 127, 0, 0, 1 }, .port = peer.ip4.port } }, peer);
     try std.testing.expect(peer.ip4.port != 0);
 }
+
+test "peek waits for bytes and leaves them for the next read" {
+    const pair: Pair = try .open();
+    defer pair.close();
+    try pair.send("next");
+    try pair.server.peek(io(), .fromNow(io(), 1000));
+    var buffer: [16]u8 = undefined;
+    const n = try pair.server.read(io(), &buffer, .fromNow(io(), 1000));
+    try std.testing.expectEqualStrings("next", buffer[0..n]);
+}
+
+test "peek after the peer closed is the end of the stream" {
+    const pair: Pair = try .open();
+    defer pair.server.close(io());
+    pair.client.close(io());
+    try std.testing.expectError(error.EndOfStream, pair.server.peek(io(), .fromNow(io(), 1000)));
+}
+
+test "peek waits no longer than its deadline" {
+    const pair: Pair = try .open();
+    defer pair.close();
+    try std.testing.expectError(error.Timeout, pair.server.peek(io(), .fromNow(io(), 50)));
+}
