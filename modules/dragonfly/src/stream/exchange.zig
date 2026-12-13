@@ -15,12 +15,13 @@
 //!   the connection, and the body is never ended as if it were complete;
 //! - a body over its ceiling, or broken, is answered 413 or 400 when the
 //!   handler did not respond, and the connection closes;
+//! - a head the exchange cannot send (InvalidResponse) is answered 500;
 //! - a failure of the exchange (peer gone, deadline, cancelation) is the
 //!   cause of the end even when the handler swallowed it.
 const std = @import("std");
 const handler = @import("handler");
 
-pub const ExchangeError = error{ PeerGone, Timeout, Canceled, BodyTooLarge, MalformedBody };
+pub const ExchangeError = error{ PeerGone, Timeout, Canceled, BodyTooLarge, MalformedBody, InvalidResponse };
 
 /// Why a stream ended.
 pub const Cause = enum(u8) {
@@ -102,6 +103,7 @@ pub fn Stream(comptime Exchange: type) type {
             if (self.output == .not_started) switch (failure) {
                 error.BodyTooLarge => return closing(self.answer(413, cause)),
                 error.MalformedBody => return closing(self.answer(400, cause)),
+                error.InvalidResponse => return self.answer(500, cause),
                 else => {},
             };
             return .{ .cause = cause, .keep_alive = false };
@@ -167,6 +169,7 @@ fn causeOf(failure: ExchangeError) Cause {
         error.Canceled => .canceled,
         error.BodyTooLarge => .body_too_large,
         error.MalformedBody => .malformed_body,
+        error.InvalidResponse => .handler_failed,
     };
 }
 

@@ -42,7 +42,7 @@ any other import fails to compile.
 | `api` | handler, server |
 | `server` | worker, limits, memory, events, runtime |
 | `worker` | connection, transport, limits, memory, events, runtime |
-| `connection` | stream, codec, transport, limits, memory, events |
+| `connection` | stream, handler, codec, transport, limits, memory, events, runtime |
 | `stream` | handler, limits, memory, events |
 | `transport` | runtime |
 | `handler`, `codec`, `limits`, `memory`, `events`, `runtime` | nothing |

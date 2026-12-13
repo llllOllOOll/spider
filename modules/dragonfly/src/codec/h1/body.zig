@@ -53,6 +53,11 @@ pub const Body = struct {
         return .{ .state = state, .ceilings = ceilings };
     }
 
+    /// Whether the body has ended.
+    pub fn ended(self: *const Body) bool {
+        return self.state == .done;
+    }
+
     pub fn decode(self: *Body, bytes: []const u8) Error!Step {
         return switch (self.state) {
             .done => .{ .consumed = 0, .done = true },

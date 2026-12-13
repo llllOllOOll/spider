@@ -71,6 +71,12 @@ pub const Tcp = struct {
         };
     }
 
+    /// Ends the sending side (a FIN): the peer reads what was sent, then
+    /// the end of the stream.
+    pub fn shutdownSend(tcp: Tcp, io: std.Io) void {
+        tcp.stream.shutdown(io, .send) catch {};
+    }
+
     pub fn close(tcp: Tcp, io: std.Io) void {
         tcp.stream.close(io);
     }

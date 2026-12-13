@@ -18,7 +18,7 @@ const Part = struct {
 pub const parts = [_]Part{
     .{ .name = "server", .imports = &.{ "worker", "limits", "memory", "events", "runtime" } },
     .{ .name = "worker", .imports = &.{ "connection", "transport", "limits", "memory", "events", "runtime" } },
-    .{ .name = "connection", .imports = &.{ "stream", "codec", "transport", "limits", "memory", "events" } },
+    .{ .name = "connection", .imports = &.{ "stream", "handler", "codec", "transport", "limits", "memory", "events", "runtime" }, .io_tests = true },
     .{ .name = "stream", .imports = &.{ "handler", "limits", "memory", "events" } },
     .{ .name = "transport", .imports = &.{"runtime"}, .io_tests = true },
     .{ .name = "handler", .imports = &.{} },

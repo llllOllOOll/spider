@@ -43,6 +43,10 @@ pub const Error = error{
     ResponseNotStarted,
     /// More bytes than the length given to `start`, or fewer at `end`.
     BodyLength,
+    /// A status or a field the server cannot send (a field value with CR
+    /// or LF, a status outside 100 to 599). Before the head, the server
+    /// answers 500.
+    InvalidResponse,
 };
 
 /// A request, lent to the handler until `serve` returns.

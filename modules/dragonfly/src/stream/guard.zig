@@ -60,10 +60,7 @@ pub fn runGuarded(stream: anytype, io: std.Io, app: anytype, request: handler.Re
         }
     }.serve;
     try select.concurrent(.handler, serve, .{ stream, app, request });
-    watch(&select, io, guard) catch {
-        _ = cancelAll(&select);
-        return error.ConcurrencyUnavailable;
-    };
+    watch(&select, io, guard) catch return stream.close(awaitHandler(&select));
 
     const first = select.await() catch First{ .trigger = {} };
     switch (first) {
@@ -75,6 +72,17 @@ pub fn runGuarded(stream: anytype, io: std.Io, app: anytype, request: handler.Re
         .trigger => stream.cancel(guard.trigger.failure()),
     }
     return stream.close(cancelWithGrace(&select, io, guard, request.target));
+}
+
+/// The handler runs but nothing watches it: waits for it as it is.
+fn awaitHandler(select: *std.Io.Select(First)) bool {
+    while (select.await()) |result| switch (result) {
+        .handler => |failed| {
+            _ = cancelAll(select);
+            return failed;
+        },
+        else => {},
+    } else |_| return cancelAll(select);
 }
 
 fn watch(select: *std.Io.Select(First), io: std.Io, guard: Guard) std.Io.ConcurrentError!void {

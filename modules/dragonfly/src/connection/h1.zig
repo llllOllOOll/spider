@@ -1,0 +1,363 @@
+//! Internal: an HTTP/1.1 connection. It waits for a head (the idle
+//! deadline, then the head deadline from its first byte), runs one stream
+//! per request, and is the stream's Exchange: it decodes the body on
+//! demand and writes the response with the codec.
+//!
+//! The connection closes on Connection: close, on a head it cannot parse
+//! (after answering its status: it never tries to find the next request
+//! in the bytes), on a failure after the response head, after the last
+//! request it may carry, and when a body the handler left unread is
+//! longer than it drains. It closes by sending a FIN and reading what the
+//! peer still sends for a short while, so the last response is not lost
+//! to a reset.
+//!
+//! Bytes in the read buffer before `body_base` are the current head, lent
+//! to the handler: they never move while the request runs.
+const std = @import("std");
+const stream = @import("stream");
+const handler = @import("handler");
+const codec = @import("codec");
+const transport = @import("transport");
+const limits = @import("limits");
+const events = @import("events");
+const runtime = @import("runtime");
+
+const head = codec.h1.head;
+const body = codec.h1.body;
+const response = codec.h1.response;
+
+/// A response with more fields than this is refused (500): the fields are
+/// converted to the codec's type on the stack.
+const max_response_fields = 64;
+
+const continue_line = "HTTP/1.1 100 Continue\r\n\r\n";
+
+/// A head refused (with its status), or `Quiet`: the peer left or sent
+/// nothing in time, and gets no answer.
+const HeadError = head.Error || error{Quiet};
+
+/// The memory of one connection, given by its owner.
+pub const Buffers = struct {
+    /// The request head and body bytes; larger than `Limits.head_bytes`
+    /// so that body bytes fit after the longest head.
+    read: []u8,
+    /// One response head.
+    write: []u8,
+    /// `Limits.fields` long, both.
+    request_fields: []head.Field,
+    handler_fields: []handler.Field,
+};
+
+pub const Options = struct {
+    limits: limits.Limits = .{},
+    deadlines: limits.Deadlines = .{},
+    events: events.Sink = .{},
+    /// Pulled by the server when Shutdown's deadline passes.
+    shutdown: *stream.Trigger,
+};
+
+pub fn H1(comptime App: type) type {
+    return struct {
+        io: std.Io,
+        tcp: transport.Tcp,
+        app: *App,
+        options: Options,
+        buffers: Buffers,
+        /// Reset before each request; the handler's `request.arena`.
+        arena: *std.heap.ArenaAllocator,
+        /// Buffered bytes not used yet: `buffers.read[start..end]`.
+        start: usize = 0,
+        end: usize = 0,
+        body_base: usize = 0,
+        current: Current = undefined,
+
+        const Self = @This();
+
+        /// The state of the request being served.
+        const Current = struct {
+            version: head.Version,
+            head_request: bool,
+            keep_alive: bool,
+            expects_continue: bool,
+            body: body.Body,
+            /// Decoded body bytes not handed to the handler yet.
+            pending: []const u8 = "",
+            /// The response's framing, once its head was written.
+            framing: response.Framing = .none,
+            /// A response head waiting in `buffers.write`, sent with the
+            /// first body bytes.
+            head_len: usize = 0,
+        };
+
+        /// Serves requests until the connection ends, then closes it.
+        pub fn serve(self: *Self) void {
+            defer self.closeGracefully();
+            var served: u32 = 0;
+            while (true) {
+                const request_head = self.readHead() catch |err| return self.refuse(err);
+                served += 1;
+                const last = served >= self.options.limits.requests_per_connection;
+                if (!self.serveOne(request_head, last)) return;
+            }
+        }
+
+        fn readHead(self: *Self) HeadError!head.Head {
+            self.compact(0);
+            const deadlines = self.options.deadlines;
+            var started = self.start < self.end;
+            var deadline: runtime.Deadline = .fromNow(self.io, if (started) deadlines.head_ms else deadlines.idle_ms);
+            while (true) {
+                switch (try head.parse(self.buffered(), self.buffers.request_fields, self.headCeilings())) {
+                    .complete => |complete| return complete,
+                    .incomplete => {},
+                }
+                if (self.end == self.buffers.read.len) return error.HeadTooLarge;
+                self.end += self.tcp.read(self.io, self.buffers.read[self.end..], deadline) catch return error.Quiet;
+                if (!started) deadline = .fromNow(self.io, deadlines.head_ms);
+                started = true;
+            }
+        }
+
+        /// Serves one request; false when the connection must close.
+        fn serveOne(self: *Self, request_head: head.Head, last: bool) bool {
+            self.start += request_head.len;
+            self.body_base = self.start;
+            self.current = self.begin(request_head, last) catch {
+                self.answerAndClose(413);
+                return false;
+            };
+            _ = self.arena.reset(.retain_capacity);
+
+            var exchange: stream.Stream(Self) = .{ .exchange = self };
+            const end = self.runStream(&exchange, self.handlerRequest(request_head));
+            if (!end.keep_alive or !self.current.keep_alive) return false;
+            return self.drainBody();
+        }
+
+        fn begin(self: *Self, request_head: head.Head, last: bool) body.Error!Current {
+            const http_1_1 = request_head.version == .http_1_1;
+            return .{
+                .version = request_head.version,
+                .head_request = std.mem.eql(u8, request_head.method, "HEAD"),
+                .keep_alive = !last and wantsKeepAlive(request_head),
+                .expects_continue = http_1_1 and hasToken(request_head.fields, "expect", "100-continue"),
+                .body = try .init(request_head.framing, self.bodyCeilings()),
+            };
+        }
+
+        fn handlerRequest(self: *Self, request_head: head.Head) handler.Request {
+            const fields = self.buffers.handler_fields[0..request_head.fields.len];
+            for (request_head.fields, fields) |field, *lent| lent.* = .{ .name = field.name, .value = field.value };
+            return .{
+                .method = request_head.method,
+                .target = request_head.target,
+                .version = if (request_head.version == .http_1_1) .http_1_1 else .http_1_0,
+                .fields = fields,
+                .conn = .{ .peer = self.tcp.peer() },
+                .io = self.io,
+                .cancel = undefined,
+                .arena = self.arena.allocator(),
+                .body = undefined,
+            };
+        }
+
+        fn runStream(self: *Self, exchange: *stream.Stream(Self), request: handler.Request) stream.End {
+            const deadlines = self.options.deadlines;
+            const guard: stream.Guard = .{
+                .deadline = if (deadlines.request_ms) |ms| (runtime.Deadline.fromNow(self.io, ms)).at else null,
+                .trigger = self.options.shutdown,
+                .grace = .{ .raw = .fromMilliseconds(deadlines.cancel_grace_ms), .clock = .awake },
+                .events = self.options.events,
+            };
+            return stream.runGuarded(exchange, self.io, self.app, request, guard) catch exchange.run(self.app, request);
+        }
+
+        /// Reads and drops what the handler left of the body, up to
+        /// `drain_bytes`; false when the connection must close instead.
+        fn drainBody(self: *Self) bool {
+            // A client waiting for 100-continue sends no body until told:
+            // closing is the only way not to read it.
+            if (self.current.expects_continue and !self.current.body.ended()) return false;
+            var dropped: u64 = self.current.pending.len;
+            self.current.pending = "";
+            while (!self.current.body.ended()) {
+                if (dropped > self.options.limits.drain_bytes) return false;
+                self.decodeMore() catch return false;
+                dropped += self.current.pending.len;
+                self.current.pending = "";
+            }
+            return dropped <= self.options.limits.drain_bytes;
+        }
+
+        /// A head that could not be read: answered with its status, unless
+        /// the peer left or went quiet.
+        fn refuse(self: *Self, err: HeadError) void {
+            const status = switch (err) {
+                error.Quiet => return,
+                else => |head_error| head.status(head_error),
+            };
+            self.answerAndClose(status);
+        }
+
+        fn answerAndClose(self: *Self, status: u16) void {
+            const written = response.writeHead(self.buffers.write, .{
+                .status = status,
+                .fields = &.{},
+                .length = 0,
+                .request_version = .http_1_1,
+                .keep_alive = false,
+            }) catch return;
+            self.writeAll(&.{self.buffers.write[0..written.len]}) catch {};
+        }
+
+        fn closeGracefully(self: *Self) void {
+            self.tcp.shutdownSend(self.io);
+            const deadline: runtime.Deadline = .fromNow(self.io, self.options.deadlines.linger_ms);
+            var discard: [512]u8 = undefined;
+            while (true) _ = self.tcp.read(self.io, &discard, deadline) catch break;
+            self.tcp.close(self.io);
+        }
+
+        // The Exchange the stream drives.
+
+        pub fn readBody(self: *Self, buffer: []u8) stream.ExchangeError!usize {
+            if (self.current.pending.len == 0) try self.decodeMore();
+            const n = @min(buffer.len, self.current.pending.len);
+            @memcpy(buffer[0..n], self.current.pending[0..n]);
+            self.current.pending = self.current.pending[n..];
+            return n;
+        }
+
+        pub fn sendHead(self: *Self, status: u16, fields: []const handler.Field, length: ?u64) stream.ExchangeError!void {
+            if (fields.len > max_response_fields) return error.InvalidResponse;
+            var converted: [max_response_fields]response.Field = undefined;
+            for (fields, converted[0..fields.len]) |field, *to| to.* = .{ .name = field.name, .value = field.value };
+            const written = response.writeHead(self.buffers.write, .{
+                .status = status,
+                .fields = converted[0..fields.len],
+                .length = length,
+                .request_version = self.current.version,
+                .head_request = self.current.head_request,
+                .keep_alive = self.current.keep_alive,
+            }) catch return error.InvalidResponse;
+            self.current.framing = written.framing;
+            self.current.keep_alive = written.keep_alive;
+            self.current.head_len = written.len;
+            self.current.expects_continue = false;
+        }
+
+        pub fn sendBody(self: *Self, bytes: []const u8) stream.ExchangeError!void {
+            switch (self.current.framing) {
+                .none => try self.writeAll(&.{}),
+                .length, .close => try self.writeAll(&.{bytes}),
+                .chunked => {
+                    if (bytes.len == 0) return;
+                    var size_line: [18]u8 = undefined;
+                    try self.writeAll(&.{ response.chunkStart(&size_line, bytes.len), bytes, response.chunk_end });
+                },
+            }
+        }
+
+        pub fn finish(self: *Self) stream.ExchangeError!void {
+            const last: []const u8 = if (self.current.framing == .chunked) response.last_chunk else "";
+            try self.writeAll(&.{last});
+        }
+
+        /// Decodes body bytes into `current.pending`, reading as needed;
+        /// leaves it empty when the body has ended.
+        fn decodeMore(self: *Self) stream.ExchangeError!void {
+            try self.sendContinue();
+            while (true) {
+                const step = self.current.body.decode(self.buffered()) catch |err| {
+                    // The rest of a broken body cannot be skipped: the
+                    // answer says the connection closes.
+                    self.current.keep_alive = false;
+                    return switch (err) {
+                        error.BodyTooLarge => error.BodyTooLarge,
+                        error.Malformed, error.TrailersTooLarge => error.MalformedBody,
+                    };
+                };
+                self.start += step.consumed;
+                if (step.data.len > 0 or step.done) {
+                    self.current.pending = step.data;
+                    return;
+                }
+                try self.readMore();
+            }
+        }
+
+        fn sendContinue(self: *Self) stream.ExchangeError!void {
+            if (!self.current.expects_continue) return;
+            self.current.expects_continue = false;
+            try self.writeAll(&.{continue_line});
+        }
+
+        fn readMore(self: *Self) stream.ExchangeError!void {
+            self.compact(self.body_base);
+            if (self.end == self.buffers.read.len) return error.MalformedBody;
+            const deadline: runtime.Deadline = .fromNow(self.io, self.options.deadlines.body_read_ms);
+            self.end += self.tcp.read(self.io, self.buffers.read[self.end..], deadline) catch |err| return exchangeError(err);
+        }
+
+        /// Writes `parts` after the response head still waiting, if any.
+        fn writeAll(self: *Self, parts: []const []const u8) stream.ExchangeError!void {
+            var all: [5][]const u8 = undefined;
+            all[0] = self.buffers.write[0..self.current.head_len];
+            @memcpy(all[1..][0..parts.len], parts);
+            self.current.head_len = 0;
+            const deadline: runtime.Deadline = .fromNow(self.io, self.options.deadlines.write_ms);
+            self.tcp.writeAll(self.io, all[0 .. parts.len + 1], deadline) catch |err| return exchangeError(err);
+        }
+
+        fn buffered(self: *const Self) []const u8 {
+            return self.buffers.read[self.start..self.end];
+        }
+
+        /// Moves the bytes not used yet to `base`, making room after them.
+        fn compact(self: *Self, base: usize) void {
+            if (self.start == base) return;
+            const len = self.end - self.start;
+            std.mem.copyForwards(u8, self.buffers.read[base..][0..len], self.buffered());
+            self.start = base;
+            self.end = base + len;
+        }
+
+        fn headCeilings(self: *const Self) head.Ceilings {
+            const given = self.options.limits;
+            return .{ .head_bytes = given.head_bytes, .target_bytes = given.target_bytes };
+        }
+
+        fn bodyCeilings(self: *const Self) body.Ceilings {
+            const given = self.options.limits;
+            return .{ .body_bytes = given.body_bytes, .line_bytes = given.chunk_line_bytes, .trailer_bytes = given.trailer_bytes };
+        }
+    };
+}
+
+fn exchangeError(err: transport.Error) stream.ExchangeError {
+    return switch (err) {
+        error.Timeout => error.Timeout,
+        error.Canceled => error.Canceled,
+        error.EndOfStream, error.Reset, error.DeadlineUnavailable, error.Failed => error.PeerGone,
+    };
+}
+
+/// RFC 9112 §9.3: HTTP/1.1 keeps the connection unless asked to close;
+/// HTTP/1.0 closes it unless asked to keep it.
+fn wantsKeepAlive(request_head: head.Head) bool {
+    if (hasToken(request_head.fields, "connection", "close")) return false;
+    if (request_head.version == .http_1_1) return true;
+    return hasToken(request_head.fields, "connection", "keep-alive");
+}
+
+/// Whether a field named `name` lists `token`, case aside.
+fn hasToken(fields: []const head.Field, name: []const u8, token: []const u8) bool {
+    for (fields) |field| {
+        if (!std.ascii.eqlIgnoreCase(field.name, name)) continue;
+        var tokens = std.mem.tokenizeAny(u8, field.value, ", \t");
+        while (tokens.next()) |item| {
+            if (std.ascii.eqlIgnoreCase(item, token)) return true;
+        }
+    }
+    return false;
+}
