@@ -54,9 +54,24 @@ test "bound to an address, every worker has a socket of its own and gets connect
     try std.testing.expectEqual(peers.len, running.server.connectionsOpen());
 }
 
-test "on a socket the caller opened, the workers accept from the one socket" {
+test "on a socket the caller opened with address reuse, every other worker gets a socket on its address" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const address: std.Io.net.IpAddress = try .parseIp4("127.0.0.1", 0);
     const running = try Running.startListening(quick, try address.listen(io(), .{ .reuse_address = true }), workers);
+    defer running.finish();
+    try std.testing.expectEqual(workers, running.server.listeners.len);
+    for (running.server.listeners) |listener| try std.testing.expectEqual(running.server.port(), listener.socket.address.getPort());
+
+    var peers: [96]Peer = undefined;
+    var opened: usize = 0;
+    defer for (peers[0..opened]) |*peer| peer.close();
+    try connectAll(running, &peers, &opened);
+    for (0..workers) |index| try std.testing.expect(acceptedBy(running, index) > 0);
+}
+
+test "on a socket the caller opened without address reuse, the workers accept from the one socket" {
+    const address: std.Io.net.IpAddress = try .parseIp4("127.0.0.1", 0);
+    const running = try Running.startListening(quick, try address.listen(io(), .{}), workers);
     defer running.finish();
     try std.testing.expectEqual(1, running.server.listeners.len);
     try std.testing.expectEqual(workers, running.server.workers.len);

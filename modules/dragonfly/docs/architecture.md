@@ -130,8 +130,11 @@ close; nothing a Worker holds is another's.
 
 - **Accepting.** Bound to an address on Linux, every Worker has a
   listening socket of its own on the same port and the kernel shares new
-  connections out among them. On other systems, and on a socket the
-  caller opened, the Workers accept from one socket.
+  connections out among them. A socket the caller opened is the first
+  Worker's, and the server opens one more on its address for each other
+  Worker; that needs the caller's socket to allow address reuse, and an
+  address with a port (not a Unix socket). On other systems, and when it
+  cannot be done, the Workers accept from one socket.
 - **What the server counts.** The memory budget and the number of open
   connections are the server's (`worker.Shared`): the ceilings hold for
   the Workers together. A place under the connection ceiling is taken

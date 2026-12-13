@@ -4,8 +4,10 @@
 //! It serves with one worker or several (`Settings.workers`). Each worker
 //! accepts for itself: on Linux, bound to an address, every worker has a
 //! listening socket of its own on the same port and the kernel shares the
-//! connections out; elsewhere, and on a socket the caller opened, the
-//! workers accept from one socket.
+//! connections out. A socket the caller opened gets one more on its
+//! address for every other worker, when it was opened so that this is
+//! allowed. Elsewhere, and when it is not, the workers accept from one
+//! socket.
 //!
 //! May import: worker, limits, memory, events, runtime. The rule is enforced by build.zig.
 const std = @import("std");
@@ -114,6 +116,7 @@ pub fn Server(comptime App: type) type {
             const address = switch (listen) {
                 .address => |address| address,
                 .listener => |listener| {
+                    if (siblings(gpa, io, listener, workers)) |listeners| return listeners;
                     const listeners = try gpa.alloc(std.Io.net.Server, 1);
                     listeners[0] = listener;
                     return listeners;
@@ -129,6 +132,28 @@ pub fn Server(comptime App: type) type {
             for (listeners) |*listener| {
                 listener.* = try bound.listen(io, .{ .reuse_address = true });
                 bound = listener.socket.address;
+                opened += 1;
+            }
+            return listeners;
+        }
+
+        /// The caller's socket and one more on its address for every other
+        /// worker; null when that cannot be done (one worker, a system
+        /// that would not share the connections out, a Unix socket, a
+        /// socket opened without address reuse) and all accept from it.
+        fn siblings(gpa: std.mem.Allocator, io: std.Io, first: std.Io.net.Server, workers: usize) ?[]std.Io.net.Server {
+            if (!socket_per_worker or workers == 1) return null;
+            const address = first.socket.address;
+            if (address.getPort() == 0) return null;
+            const listeners = gpa.alloc(std.Io.net.Server, workers) catch return null;
+            listeners[0] = first;
+            var opened: usize = 1;
+            for (listeners[1..]) |*listener| {
+                listener.* = address.listen(io, .{ .reuse_address = true }) catch {
+                    for (listeners[1..opened]) |*extra| extra.deinit(io);
+                    gpa.free(listeners);
+                    return null;
+                };
                 opened += 1;
             }
             return listeners;
