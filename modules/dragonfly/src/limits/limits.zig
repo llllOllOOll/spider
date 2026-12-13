@@ -50,6 +50,11 @@ pub const Deadlines = struct {
     request_ms: ?i64 = null,
     /// A canceled handler's time to return before it is reported stuck.
     cancel_grace_ms: i64 = 5_000,
+    /// How often the worker looks at the requests being served: a request
+    /// deadline, a peer that went away and a stuck handler are noticed up
+    /// to twice this long after the fact. A handler that two looks in a
+    /// row find running has its peer watched.
+    tick_ms: i64 = 100,
     /// After the last response, how long the peer has to close its side.
     linger_ms: i64 = 1_000,
     /// The oldest a connection may get: the response after it says

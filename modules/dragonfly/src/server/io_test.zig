@@ -13,6 +13,7 @@ const Running = harness.Running;
 test {
     _ = @import("invariants_test.zig");
     _ = @import("failures_test.zig");
+    _ = @import("supervision_test.zig");
 }
 
 test "a server answers on the port it listens on, and Shutdown ends it" {

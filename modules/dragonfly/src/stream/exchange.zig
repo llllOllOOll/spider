@@ -42,6 +42,9 @@ pub fn Stream(comptime Exchange: type) type {
         failure: ?ExchangeError = null,
         /// Set when the request is canceled; the handler can poll it.
         canceled: std.atomic.Value(bool) = .init(false),
+        /// The flag the handler polls instead, when the one who cancels
+        /// outlives the stream (the connection's supervision).
+        cancel_flag: ?*std.atomic.Value(bool) = null,
         /// The cause of a cancelation, read only after the handler returned.
         pending_cancel: ?ExchangeError = null,
 
@@ -68,7 +71,7 @@ pub fn Stream(comptime Exchange: type) type {
         pub fn serve(self: *Self, app: anytype, request: handler.Request) bool {
             var lent = request;
             lent.body = .{ .context = self, .readFn = readBody };
-            lent.cancel = .{ .flag = &self.canceled };
+            lent.cancel = .{ .flag = self.cancel_flag orelse &self.canceled };
             var response: handler.Response = .{ .context = self, .vtable = &response_vtable };
             return if (app.serve(&lent, &response)) false else |_| true;
         }
@@ -77,10 +80,11 @@ pub fn Stream(comptime Exchange: type) type {
         /// unless the exchange failed otherwise before.
         pub fn cancel(self: *Self, cause: ExchangeError) void {
             self.canceled.store(true, .release);
+            if (self.cancel_flag) |flag| flag.store(true, .release);
             self.pending_cancel = cause;
         }
 
-        // internal: called by the guard after the handler returned.
+        // internal: called after the handler returned.
         pub fn close(self: *Self, handler_failed: bool) End {
             if (self.pending_cancel) |cause| {
                 const replaced = self.failure == null or self.failure.? == error.Canceled;

@@ -20,7 +20,7 @@ Each part is a folder under `src/` and a Zig module of its own.
 |---|---|
 | `api` | The public API: re-exports `handler`, `server`, `limits` and `events`. |
 | `server` | The process: one configuration, validated before any socket opens and frozen after, the Workers, Shutdown. |
-| `worker` | Accepts connections and owns each one for its whole life (memory, task, socket); refuses a connection at accept when it would pass the connection or memory ceiling. One Worker for now; one per core later. |
+| `worker` | Accepts connections and owns each one for its whole life (memory, task, socket); refuses a connection at accept when it would pass the connection or memory ceiling. Its tick supervises the requests being served. One Worker for now; one per core later. |
 | `connection` | The loop of one connection, one implementation per HTTP version behind one surface. |
 | `stream` | One request and its response: an explicit state machine (input half, output half, ended with a cause), the body read on demand, writes with backpressure, Cancel. |
 | `transport` | Bytes and deadlines: read, write, close; every wait takes a deadline. Knows nothing of HTTP. |
@@ -59,6 +59,19 @@ stream keeps the state of the response and decides how the stream ends
 The server runs on the `std.Io` it is given. Every wait takes a
 deadline (`runtime.Deadline`, on the `.awake` clock), and a wait that
 reaches it fails with `error.Timeout`, apart from `error.Canceled`.
+
+A deadline for one wait (the next request, one read of a body, one
+write) is a duration the runtime counts from the start of that wait: the
+server does not read the clock for it. A deadline several waits share is
+a moment: the rest of a head that came in pieces, a body with a minimum
+rate, the linger.
+
+A write is first tried without waiting (`transport/write_now.zig`, a
+call to the system, since a runtime's write may wait). A response almost
+always fits in the socket's buffer, so it arms no deadline at all. Only
+the bytes the socket had no room for wait, with the deadline, which
+becomes a moment at the first of those waits for the ones after it.
+Where the system has no such call, every write waits with its deadline.
 
 The runtime has to bound writes as well as reads. zio does (non-blocking
 sockets). `std.Io.Threaded` does not: a write it has started on a
@@ -109,6 +122,44 @@ that uses Dragonfly gets the std only.
   elsewhere (a Unix socket, an inherited descriptor), which the server
   then owns.
 
+## A request costs no task
+
+The handler runs on its connection's task. Nothing is made for a
+request: no task, no timer, no wait raced against it. What a request
+needs from outside its own task comes from the Worker's tick, one task
+for every connection, which every `deadlines.tick_ms` looks at each one:
+
+- a request past `deadlines.request_ms` is canceled (`timeout`). Its
+  time counts from the tick that first sees it: the connection reads no
+  clock for it;
+- a handler that a second tick finds running, with nothing left to read,
+  gets its peer watched: a peek at the socket, which takes nothing. The end of the
+  stream cancels the handler (`peer_gone`); bytes are the next request
+  and stay in the socket. A read could lose bytes to its own cancelation.
+  A request that ends within a tick, as most do, is never watched;
+- a canceled handler that has not returned after
+  `deadlines.cancel_grace_ms` is reported (`handler_stuck`), once.
+
+So a request's deadline, a peer that left and a stuck handler are
+noticed up to two ticks late. The connection and the tick share one small record
+(`connection/supervision.zig`) behind a lock held for a few instructions:
+a cancelation is decided for the request the tick looked at, and is
+claimed once, whoever asks (the tick, the peer watch, Shutdown).
+
+Canceling is std.Io's: the handler's waits end with `error.Canceled`,
+and `request.cancel` is set for a handler that computes without waiting.
+To cancel one connection and no other, each connection is the only task
+of a group of its own. Three rules follow from how the runtime cancels:
+
+- canceling waits for the task, so it is done from a task made for it,
+  never from the tick or from the peer watch;
+- a canceled connection carries no other request: the cancelation is
+  delivered once, at the handler's wait or at the connection's next one,
+  and the connection closes;
+- a task still touches its group as it ends, so a connection never frees
+  its own record. It lists it as finished, and the Worker frees it at
+  the next accept or tick.
+
 ## Shutdown
 
 `Server.shutdown()`, from any task:
@@ -148,11 +199,11 @@ one failure at a time (the peer goes away, a deadline passes, Shutdown
 cancels, the handler fails, memory runs out), and after each one the
 rules above still hold and the server still serves.
 
-While a handler runs and its request has nothing left to read, the
-connection watches its socket with a peek, which takes nothing: the end
-of the stream cancels the handler (`peer_gone`); bytes are the next
-request and stay in the socket. A read could lose bytes to its own
-cancelation.
+`src/server/supervision_test.zig` proves the tick: one connection
+canceled and the one beside it untouched, a stuck handler reported once
+and still waited for, and nothing left behind by connections that came
+and went. `src/runtime/cancel_one_cases.zig` proves, on both runtimes,
+what the design takes from `std.Io`.
 
 The codec's tests run with every `zig build test`. Its fuzz tests check
 properties for any input (a head is parsed the same whatever prefix

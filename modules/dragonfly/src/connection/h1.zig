@@ -25,6 +25,7 @@ const transport = @import("transport");
 const limits = @import("limits");
 const events = @import("events");
 const runtime = @import("runtime");
+const Supervision = @import("supervision.zig").Supervision;
 
 const head = codec.h1.head;
 const body = codec.h1.body;
@@ -79,6 +80,17 @@ pub const Options = struct {
     deadlines: limits.Deadlines = .{},
     events: events.Sink = .{},
     shutdown: *Shutdown,
+    /// Who cancels the connection's task when its peer goes away while a
+    /// handler runs; with none, the handler runs to its end.
+    canceler: ?Canceler = null,
+};
+
+/// The owner of the connection's task, asked to cancel it. The request is
+/// claimed already (`Supervision.claimCancel`); `cancel` must not wait for
+/// the task, since the one asking is a task the connection waits for.
+pub const Canceler = struct {
+    context: *anyopaque,
+    cancel: *const fn (context: *anyopaque) void,
 };
 
 /// What Shutdown shares with every connection.
@@ -86,9 +98,6 @@ pub const Shutdown = struct {
     /// Set when Shutdown begins: responses say Connection: close, and a
     /// connection waiting for its next request ends.
     draining: std.atomic.Value(bool) = .init(false),
-    /// Pulled when the drain deadline passes, or at a second Shutdown: it
-    /// cancels the handlers still running.
-    trigger: stream.Trigger = .{},
 };
 
 /// Where a connection is, for Shutdown: only a connection waiting for its
@@ -112,9 +121,10 @@ pub fn H1(comptime App: type) type {
         /// Set by Shutdown before it ends the connection's waits: an end of
         /// stream that follows is Shutdown's, not the peer's.
         interrupted: std.atomic.Value(bool) = .init(false),
-        /// Pulled when the peer goes away while a handler runs.
-        peer: stream.Trigger = .{},
-        peer_gone: bool = false,
+        /// The request being served, as the worker's tick sees it.
+        supervision: Supervision = .{},
+        /// The task that watches the peer of a handler that takes long.
+        watch: std.Io.Group = .init,
         /// When the connection was accepted, for `connection_age_ms`.
         born: std.Io.Clock.Timestamp = undefined,
         current: Current = undefined,
@@ -186,20 +196,25 @@ pub fn H1(comptime App: type) type {
                 self.state.store(.idle, .seq_cst);
                 if (self.draining()) return error.Quiet;
             }
-            var deadline: runtime.Deadline = .fromNow(self.io, if (started) deadlines.head_ms else deadlines.idle_ms);
+            // The wait for a request is one read. A head almost always
+            // comes whole in it; one that does not has `head_ms` from
+            // there for the reads left, and only then is the clock read.
+            var deadline: runtime.Deadline = .after(deadlines.idle_ms);
+            var head_deadline_set = false;
             while (true) {
                 switch (try head.parse(self.buffered(), self.buffers.request_fields, self.headCeilings())) {
                     .complete => |complete| return complete,
                     .incomplete => {},
                 }
                 if (self.end == self.buffers.read.len) return error.HeadTooLarge;
-                self.end += self.tcp.read(self.io, self.buffers.read[self.end..], deadline) catch return error.Quiet;
-                if (!started) {
-                    // Shutdown is closing it: a request that arrives now
-                    // is not taken, as if it came after the close.
-                    if (self.state.cmpxchgStrong(.idle, .busy, .seq_cst, .seq_cst) != null) return error.Quiet;
+                if (started and !head_deadline_set) {
                     deadline = .fromNow(self.io, deadlines.head_ms);
+                    head_deadline_set = true;
                 }
+                self.end += self.tcp.read(self.io, self.buffers.read[self.end..], deadline) catch return error.Quiet;
+                // Shutdown is closing it: a request that arrives now is
+                // not taken, as if it came after the close.
+                if (!started and self.state.cmpxchgStrong(.idle, .busy, .seq_cst, .seq_cst) != null) return error.Quiet;
                 started = true;
             }
         }
@@ -225,7 +240,6 @@ pub fn H1(comptime App: type) type {
                 .status = self.current.status,
                 .cause = end.cause,
             } });
-            if (self.peer_gone) return false;
             if (!end.keep_alive or !self.current.keep_alive) return false;
             return self.drainBody();
         }
@@ -264,49 +278,82 @@ pub fn H1(comptime App: type) type {
             };
         }
 
+        /// Runs the handler on this task. Nothing is made for the request:
+        /// the supervision says when it began, and the worker's tick, on
+        /// its own task, cancels this one if the request passes its
+        /// deadline, if Shutdown gives up on it, or if its peer goes away.
         fn runStream(self: *Self, exchange: *stream.Stream(Self), request: handler.Request) stream.End {
-            const deadlines = self.options.deadlines;
-            var guard: stream.Guard = .{
-                .deadline = if (deadlines.request_ms) |ms| (runtime.Deadline.fromNow(self.io, ms)).at else null,
-                .trigger = &self.options.shutdown.trigger,
-                .grace = .{ .raw = .fromMilliseconds(deadlines.cancel_grace_ms), .clock = .awake },
-                .events = self.options.events,
-                .peer = null,
-            };
-            var watch = self.startPeerWatch();
-            defer if (watch) |*task| {
+            exchange.cancel_flag = &self.supervision.flag;
+            self.supervision.begin(self.nothingLeftToRead());
+            const failed = exchange.serve(self.app, request);
+            const ended = self.supervision.end();
+            if (ended.watching) {
                 runtime.keepCancelSignal();
-                task.cancel(self.io);
-            };
-            if (watch != null) guard.peer = &self.peer;
-            return stream.runGuarded(exchange, self.io, self.app, request, guard) catch exchange.run(self.app, request);
+                self.watch.cancel(self.io);
+            }
+            if (ended.cause) |cause| exchange.cancel(switch (cause) {
+                .timeout => error.Timeout,
+                .peer_gone => error.PeerGone,
+                else => error.Canceled,
+            });
+            return exchange.close(failed);
         }
 
-        /// While the handler runs and the request has nothing left to
-        /// read, a task of its own watches the socket without taking
-        /// anything from it (a peek): an end of stream means the peer went
-        /// away and cancels the handler; bytes are the next request, left
-        /// where they are, and end the watch. A read would race its own
-        /// cancelation, and could lose the bytes it took. With a body left,
-        /// the bytes on the socket are the handler's to read.
-        fn startPeerWatch(self: *Self) ?std.Io.Future(void) {
-            if (!self.current.body.ended() or self.start != self.end) return null;
-            self.peer = .{};
-            self.peer_gone = false;
-            return self.io.concurrent(watchPeer, .{self}) catch null;
+        fn nowMs(self: *const Self) i64 {
+            const now: std.Io.Clock.Timestamp = .now(self.io, .awake);
+            return @intCast(@divFloor(now.raw.nanoseconds, std.time.ns_per_ms));
+        }
+
+        fn nothingLeftToRead(self: *const Self) bool {
+            return self.current.body.ended() and self.start == self.end;
+        }
+
+        /// The tick's look at this connection, from the worker's task: true
+        /// when the request's cancelation was claimed, and the caller
+        /// cancels the connection's task.
+        ///
+        /// A handler a second tick finds running, with nothing left to read,
+        /// gets a task that watches the socket without taking anything
+        /// from it (a peek): an end of stream means the peer went away and
+        /// cancels the handler; bytes are the next request, left where
+        /// they are, and end the watch. A request that ends within a tick,
+        /// as most do, is never watched.
+        pub fn supervise(self: *Self, now_ms: i64) bool {
+            const deadlines = self.options.deadlines;
+            self.supervision.lock();
+            defer self.supervision.unlock();
+            switch (self.supervision.check(now_ms, .{
+                .request_ms = deadlines.request_ms,
+                .grace_ms = deadlines.cancel_grace_ms,
+            })) {
+                .nothing => {},
+                .cancel => return true,
+                .stuck => self.options.events.emit(.{ .handler_stuck = .{ .target = self.current.target } }),
+                .watch => if (self.options.canceler != null) {
+                    if (self.watch.concurrent(self.io, watchPeer, .{self})) |_| self.supervision.watchStarted() else |_| {}
+                },
+            }
+            return false;
+        }
+
+        /// Shutdown gives up on the request being served: true when its
+        /// cancelation was claimed, and the caller cancels the task.
+        pub fn giveUp(self: *Self, now_ms: i64) bool {
+            return self.supervision.claimCancel(.canceled, now_ms);
         }
 
         fn watchPeer(self: *Self) void {
             while (true) {
                 // The watch lasts as long as the handler, which has its
                 // own deadlines; each read is bounded all the same.
-                const deadline: runtime.Deadline = .fromNow(self.io, self.options.deadlines.idle_ms);
+                const deadline: runtime.Deadline = .after(self.options.deadlines.idle_ms);
                 self.tcp.peek(self.io, deadline) catch |err| switch (err) {
                     error.Timeout => continue,
                     error.EndOfStream, error.Reset => {
                         if (self.interrupted.load(.seq_cst)) return;
-                        self.peer_gone = true;
-                        return self.peer.pull(self.io, .peer_gone);
+                        if (!self.supervision.claimCancel(.peer_gone, self.nowMs())) return;
+                        const canceler = self.options.canceler.?;
+                        return canceler.cancel(canceler.context);
                     },
                     error.Canceled, error.DeadlineUnavailable, error.Failed => return,
                 };
@@ -356,7 +403,7 @@ pub fn H1(comptime App: type) type {
             }) catch return;
             // Straight to the transport: no response of a request is
             // pending here, and `current` may not hold one yet.
-            const deadline: runtime.Deadline = .fromNow(self.io, self.options.deadlines.write_ms);
+            const deadline: runtime.Deadline = .after(self.options.deadlines.write_ms);
             self.tcp.writeAll(self.io, &.{self.buffers.write[0..written.len]}, deadline) catch {};
         }
 
@@ -458,6 +505,7 @@ pub fn H1(comptime App: type) type {
                 self.start += step.consumed;
                 if (step.data.len > 0 or step.done) {
                     self.current.pending = step.data;
+                    if (step.done and self.start == self.end) self.supervision.markWatchable();
                     return;
                 }
                 try self.readMore();
@@ -484,9 +532,9 @@ pub fn H1(comptime App: type) type {
         /// start + grace + N / rate.
         fn bodyDeadline(self: *Self) runtime.Deadline {
             const deadlines = self.options.deadlines;
-            const per_read: runtime.Deadline = .fromNow(self.io, deadlines.body_read_ms);
             const rate = deadlines.body_min_bytes_per_second;
-            if (rate == 0) return per_read;
+            if (rate == 0) return .after(deadlines.body_read_ms);
+            const per_read: runtime.Deadline = .fromNow(self.io, deadlines.body_read_ms);
             const started = self.current.body_started orelse started: {
                 const now: std.Io.Clock.Timestamp = .now(self.io, .awake);
                 self.current.body_started = now;
@@ -508,7 +556,7 @@ pub fn H1(comptime App: type) type {
             all[0] = self.buffers.write[0..self.current.head_len];
             @memcpy(all[1..][0..parts.len], parts);
             self.current.head_len = 0;
-            const deadline: runtime.Deadline = .fromNow(self.io, self.options.deadlines.write_ms);
+            const deadline: runtime.Deadline = .after(self.options.deadlines.write_ms);
             self.tcp.writeAll(self.io, all[0 .. parts.len + 1], deadline) catch |err| return exchangeError(err);
         }
 

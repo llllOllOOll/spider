@@ -3,7 +3,9 @@
 //! its own: see build.zig).
 const std = @import("std");
 const runtime = @import("runtime");
+const builtin = @import("builtin");
 const Tcp = @import("tcp.zig").Tcp;
+const write_now = @import("write_now.zig");
 
 const test_io = @import("test_io");
 
@@ -138,4 +140,42 @@ test "peek waits no longer than its deadline" {
     const pair: Pair = try .open();
     defer pair.close();
     try std.testing.expectError(error.Timeout, pair.server.peek(io(), .fromNow(io(), 50)));
+}
+
+test "writeNow takes what the socket has room for and never waits" {
+    const pair: Pair = try .open();
+    defer pair.close();
+    const piece: [64 * 1024]u8 = @splat('x');
+    const start: std.Io.Clock.Timestamp = .now(io(), .awake);
+    var total: usize = 0;
+    // The peer does not read: the socket fills, and then takes nothing.
+    for (0..4096) |_| total += write_now.writeNow(pair.server.stream.socket.handle, &.{ "head", &piece }) orelse break;
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    try std.testing.expect(total > piece.len);
+    try std.testing.expectEqual(null, write_now.writeNow(pair.server.stream.socket.handle, &.{&piece}));
+    try std.testing.expect(elapsedMs(start) < 500);
+}
+
+test "writeNow sends the parts in order" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const pair: Pair = try .open();
+    defer pair.close();
+    try std.testing.expectEqual(11, write_now.writeNow(pair.server.stream.socket.handle, &.{ "hello", "", " world" }).?);
+    var buffer: [11]u8 = undefined;
+    var reader = pair.client.reader(io(), &.{});
+    try reader.interface.readSliceAll(&buffer);
+    try std.testing.expectEqualStrings("hello world", &buffer);
+}
+
+test "a write the socket has no room for still ends by a deadline given for one wait" {
+    const pair: Pair = try .open();
+    defer pair.close();
+    const piece: [64 * 1024]u8 = @splat('x');
+    const start: std.Io.Clock.Timestamp = .now(io(), .awake);
+    const result = for (0..4096) |_| {
+        pair.server.writeAll(io(), &.{&piece}, .after(100)) catch |err| break err;
+    } else error.NeverFilled;
+    try std.testing.expectEqual(error.Timeout, result);
+    const waited = elapsedMs(start);
+    try std.testing.expect(waited >= 80 and waited < 1500);
 }

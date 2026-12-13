@@ -5,6 +5,7 @@
 //! the server's own decision).
 const std = @import("std");
 const runtime = @import("runtime");
+const write_now = @import("write_now.zig");
 
 pub const Error = error{
     Timeout,
@@ -61,25 +62,53 @@ pub const Tcp = struct {
     }
 
     /// Writes every byte of `parts`, in order, waiting until `deadline` at
-    /// most for all of them.
-    pub fn writeAll(tcp: Tcp, io: std.Io, parts: []const []const u8, deadline: runtime.Deadline) Error!void {
-        var part: usize = 0;
-        var offset: usize = 0;
-        while (part < parts.len) {
-            var pending: [8][]const u8 = undefined;
-            pending[0] = parts[part][offset..];
-            const count = @min(parts.len - part, pending.len);
-            for (1..count) |i| pending[i] = parts[part + i];
-
-            var written = try tcp.write(io, pending[0..count], deadline);
-            while (part < parts.len and written >= parts[part].len - offset) {
-                written -= parts[part].len - offset;
-                part += 1;
-                offset = 0;
+    /// most for all of them. What the socket takes at once is written
+    /// without a wait, so without a deadline to arm; only the bytes left
+    /// wait, and a deadline for one wait becomes a moment at the first of
+    /// those waits, for the ones after it.
+    pub fn writeAll(tcp: Tcp, io: std.Io, parts: []const []const u8, given: runtime.Deadline) Error!void {
+        var deadline = given;
+        var left: Left = .{ .parts = parts };
+        var waited = false;
+        // Past the empty parts: nothing is asked of the socket for them.
+        left.advance(0);
+        while (left.part < parts.len) {
+            var pending: [write_now.max_parts][]const u8 = undefined;
+            const now = left.next(&pending);
+            if (write_now.writeNow(tcp.stream.socket.handle, now)) |written| {
+                left.advance(written);
+                continue;
             }
-            offset += written;
+            if (waited) deadline = deadline.pinned(io);
+            waited = true;
+            left.advance(try tcp.write(io, now, deadline));
         }
     }
+
+    /// The bytes of a write still to send.
+    const Left = struct {
+        parts: []const []const u8,
+        part: usize = 0,
+        /// Bytes of `parts[part]` sent already.
+        offset: usize = 0,
+
+        fn next(left: *const Left, into: *[write_now.max_parts][]const u8) []const []const u8 {
+            const count = @min(left.parts.len - left.part, into.len);
+            into[0] = left.parts[left.part][left.offset..];
+            for (1..count) |i| into[i] = left.parts[left.part + i];
+            return into[0..count];
+        }
+
+        fn advance(left: *Left, written: usize) void {
+            var rest = written;
+            while (left.part < left.parts.len and rest >= left.parts[left.part].len - left.offset) {
+                rest -= left.parts[left.part].len - left.offset;
+                left.part += 1;
+                left.offset = 0;
+            }
+            left.offset += rest;
+        }
+    };
 
     /// One write: some of the bytes of `parts`, at least one.
     fn write(tcp: Tcp, io: std.Io, parts: []const []const u8, deadline: runtime.Deadline) Error!usize {

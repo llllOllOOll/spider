@@ -71,6 +71,14 @@ pub fn Server(comptime App: type) type {
         /// loop as a task of its own.
         pub fn run(self: *Self) std.Io.ConcurrentError!void {
             var accepting = try self.io.concurrent(worker.Worker(App).accept, .{ &self.worker, &self.listener });
+            var ticking = self.io.concurrent(worker.Worker(App).tick, .{&self.worker}) catch |err| {
+                accepting.cancel(self.io);
+                return err;
+            };
+            defer {
+                runtime.keepCancelSignal();
+                ticking.cancel(self.io);
+            }
             self.stopping.waitUncancelable(self.io);
             runtime.keepCancelSignal();
             accepting.cancel(self.io);

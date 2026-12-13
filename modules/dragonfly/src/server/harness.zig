@@ -124,6 +124,7 @@ pub const Recorder = struct {
     heads_refused: usize = 0,
     refused: [4]events.RefuseReason = undefined,
     refused_count: usize = 0,
+    stuck: usize = 0,
 
     fn emit(context: ?*anyopaque, event: events.Event) void {
         const recorder: *Recorder = @ptrCast(@alignCast(context.?));
@@ -139,8 +140,15 @@ pub const Recorder = struct {
                 if (recorder.heads_refused < recorder.statuses.len) recorder.statuses[recorder.heads_refused] = refused.status;
                 recorder.heads_refused += 1;
             },
+            .handler_stuck => recorder.stuck += 1,
             else => {},
         }
+    }
+
+    pub fn stuckCount(recorder: *Recorder) usize {
+        while (!recorder.lock.tryLock()) std.atomic.spinLoopHint();
+        defer recorder.lock.unlock();
+        return recorder.stuck;
     }
 
     pub fn ended(recorder: *Recorder, cause: events.EndCause) usize {

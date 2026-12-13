@@ -9,3 +9,9 @@ pub const Options = h1.Options;
 pub const Shutdown = h1.Shutdown;
 pub const buffersBytes = h1.buffersBytes;
 pub const carveBuffers = h1.carveBuffers;
+pub const Supervision = @import("supervision.zig").Supervision;
+
+test {
+    _ = @import("supervision.zig");
+}
+pub const Canceler = h1.Canceler;

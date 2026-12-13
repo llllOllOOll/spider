@@ -7,11 +7,7 @@ pub const Stream = exchange.Stream;
 pub const End = exchange.End;
 pub const Cause = exchange.Cause;
 pub const ExchangeError = exchange.ExchangeError;
-pub const Guard = @import("guard.zig").Guard;
-pub const Trigger = @import("guard.zig").Trigger;
-pub const runGuarded = @import("guard.zig").runGuarded;
 
 test {
     _ = @import("exchange_test.zig");
-    _ = @import("guard_test.zig");
 }
