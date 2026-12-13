@@ -6,6 +6,7 @@
 //! or LF, whitespace before a colon, a folded field, a body length given
 //! twice or in two ways.
 const std = @import("std");
+const syntax = @import("syntax.zig");
 
 /// The ceilings of one head, in bytes. The number of fields is bounded by
 /// the room the caller gives for them.
@@ -19,7 +20,7 @@ pub const Ceilings = struct {
 pub const Version = enum { http_1_0, http_1_1 };
 
 /// A header field. Both parts point into the bytes given to `parse`.
-pub const Field = struct { name: []const u8, value: []const u8 };
+pub const Field = syntax.Field;
 
 /// How the body of the request is delimited.
 pub const Framing = union(enum) { none, length: u64, chunked };
@@ -61,7 +62,7 @@ pub fn parse(bytes: []const u8, fields: []Field, ceilings: Ceilings) Error!Resul
     var count: usize = 0;
     while (lines.next()) |field_line| : (count += 1) {
         if (count == fields.len) return error.HeadTooLarge;
-        fields[count] = try field(field_line);
+        fields[count] = try syntax.field(field_line);
     }
     try checkHost(fields[0..count], line.version);
     return .{ .complete = .{
@@ -95,7 +96,7 @@ fn skipEmptyLines(bytes: []const u8) usize {
 /// Refuses an incomplete head as soon as it cannot become a valid one, so
 /// that a client cannot hold a connection by never sending the empty line.
 fn refuseEarly(bytes: []const u8, rest: []const u8, ceilings: Ceilings) Error!void {
-    try checkLineEndings(rest);
+    try syntax.checkLineEndings(rest);
     if (std.mem.indexOf(u8, rest, "\r\n") == null) {
         const after_method = std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len;
         const target = rest[@min(after_method + 1, rest.len)..];
@@ -105,20 +106,13 @@ fn refuseEarly(bytes: []const u8, rest: []const u8, ceilings: Ceilings) Error!vo
     if (bytes.len >= ceilings.head_bytes) return error.HeadTooLarge;
 }
 
-fn checkLineEndings(bytes: []const u8) Error!void {
-    for (bytes, 0..) |byte, i| {
-        if (byte == '\n' and (i == 0 or bytes[i - 1] != '\r')) return error.Malformed;
-        if (byte == '\r' and i + 1 < bytes.len and bytes[i + 1] != '\n') return error.Malformed;
-    }
-}
-
 const RequestLine = struct { method: []const u8, target: []const u8, version: Version };
 
 /// RFC 9112 §3: method, target and version, one space apart.
 fn requestLine(line: []const u8, ceilings: Ceilings) Error!RequestLine {
     const method_end = std.mem.indexOfScalar(u8, line, ' ') orelse return error.Malformed;
     const method = line[0..method_end];
-    if (!isToken(method)) return error.Malformed;
+    if (!syntax.isToken(method)) return error.Malformed;
 
     const after_method = line[method_end + 1 ..];
     const target_end = std.mem.indexOfScalar(u8, after_method, ' ') orelse return error.Malformed;
@@ -136,31 +130,6 @@ fn version(text: []const u8) Error!Version {
     const is_version = text.len == 8 and std.mem.startsWith(u8, text, "HTTP/") and
         std.ascii.isDigit(text[5]) and text[6] == '.' and std.ascii.isDigit(text[7]);
     return if (is_version) error.VersionNotSupported else error.Malformed;
-}
-
-/// RFC 9112 §5: a name, a colon right after it, and a value without
-/// control characters. A line that starts with whitespace continues the
-/// previous field (obsolete folding) and is refused, as §5.2 allows.
-fn field(line: []const u8) Error!Field {
-    const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.Malformed;
-    const name = line[0..colon];
-    if (!isToken(name)) return error.Malformed;
-    const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
-    for (value) |byte| {
-        const visible = byte > 0x20 and byte != 0x7f;
-        if (!visible and byte != ' ' and byte != '\t') return error.Malformed;
-    }
-    return .{ .name = name, .value = value };
-}
-
-/// RFC 9110 §5.6.2.
-fn isToken(text: []const u8) bool {
-    if (text.len == 0) return false;
-    for (text) |byte| {
-        if (std.ascii.isAlphanumeric(byte)) continue;
-        if (std.mem.indexOfScalar(u8, "!#$%&'*+-.^_`|~", byte) == null) return false;
-    }
-    return true;
 }
 
 /// RFC 9112 §3.2: an HTTP/1.1 request has exactly one Host field.

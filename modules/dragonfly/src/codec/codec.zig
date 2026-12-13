@@ -5,8 +5,10 @@
 /// HTTP/1.1 (RFC 9112).
 pub const h1 = struct {
     pub const head = @import("h1/head.zig");
+    pub const body = @import("h1/body.zig");
 };
 
 test {
     _ = @import("h1/head_test.zig");
+    _ = @import("h1/body_test.zig");
 }
