@@ -52,10 +52,28 @@ pub const Request = struct {
     version: Version,
     fields: []const Field,
     conn: ConnInfo,
+    /// The runtime the handler runs on. Its waits end with
+    /// `error.Canceled` once the request is canceled.
+    io: std.Io,
+    /// Whether the server canceled the request; for loops that do not wait.
+    cancel: Cancel,
     /// Freed in one piece after the response; use it for anything that
     /// lives as long as the request.
     arena: std.mem.Allocator,
     body: Body,
+};
+
+/// Whether the request was canceled (the peer went away, the request's
+/// deadline passed, the server is shutting down). A handler that waits
+/// on `io` learns it from `error.Canceled`; one that computes without
+/// waiting asks here.
+pub const Cancel = struct {
+    flag: *const std.atomic.Value(bool),
+
+    /// True once the request is canceled.
+    pub fn requested(cancel: Cancel) bool {
+        return cancel.flag.load(.acquire);
+    }
 };
 
 /// The request body, read on demand: nothing is read before the handler asks.

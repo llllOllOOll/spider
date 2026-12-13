@@ -17,12 +17,13 @@
 //!   handler did not respond, and the connection closes;
 //! - a failure of the exchange (peer gone, deadline, cancelation) is the
 //!   cause of the end even when the handler swallowed it.
+const std = @import("std");
 const handler = @import("handler");
 
 pub const ExchangeError = error{ PeerGone, Timeout, Canceled, BodyTooLarge, MalformedBody };
 
 /// Why a stream ended.
-pub const Cause = enum {
+pub const Cause = enum(u8) {
     completed,
     handler_failed,
     peer_gone,
@@ -44,6 +45,10 @@ pub fn Stream(comptime Exchange: type) type {
         output: Output = .not_started,
         /// The first failure of the exchange; it decides the end.
         failure: ?ExchangeError = null,
+        /// Set when the request is canceled; the handler can poll it.
+        canceled: std.atomic.Value(bool) = .init(false),
+        /// The cause of a cancelation, read only after the handler returned.
+        pending_cancel: ?ExchangeError = null,
 
         const Self = @This();
 
@@ -58,14 +63,32 @@ pub fn Stream(comptime Exchange: type) type {
 
         /// Calls the handler once and says how the stream ended.
         pub fn run(self: *Self, app: anytype, request: handler.Request) End {
-            var lent = request;
-            lent.body = .{ .context = self, .readFn = readBody };
-            var response: handler.Response = .{ .context = self, .vtable = &response_vtable };
-            const handler_failed = if (app.serve(&lent, &response)) false else |_| true;
-            return self.close(handler_failed);
+            return self.close(self.serve(app, request));
         }
 
-        fn close(self: *Self, handler_failed: bool) End {
+        /// Calls the handler; true when it failed. `close` then decides
+        /// the end, once the handler returned.
+        pub fn serve(self: *Self, app: anytype, request: handler.Request) bool {
+            var lent = request;
+            lent.body = .{ .context = self, .readFn = readBody };
+            lent.cancel = .{ .flag = &self.canceled };
+            var response: handler.Response = .{ .context = self, .vtable = &response_vtable };
+            return if (app.serve(&lent, &response)) false else |_| true;
+        }
+
+        /// Marks the request canceled with `cause`, which decides the end
+        /// unless the exchange failed otherwise before.
+        pub fn cancel(self: *Self, cause: ExchangeError) void {
+            self.canceled.store(true, .release);
+            self.pending_cancel = cause;
+        }
+
+        // internal: called by the guard after the handler returned.
+        pub fn close(self: *Self, handler_failed: bool) End {
+            if (self.pending_cancel) |cause| {
+                const replaced = self.failure == null or self.failure.? == error.Canceled;
+                if (replaced) self.failure = cause;
+            }
             if (self.failure) |failure| return self.closeFailed(failure);
             return switch (self.output) {
                 .not_started => self.answer(500, .handler_failed),
