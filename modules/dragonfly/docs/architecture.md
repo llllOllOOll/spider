@@ -1,0 +1,75 @@
+# Dragonfly architecture
+
+Dragonfly is the HTTP server Spider uses ("Spider Dragonfly"). It is a
+package of its own: it depends on Zig's standard library only, imports
+nothing from Spider, and can serve any application. Spider reaches it
+through one seam, the handler; routing, middleware, templates, sessions
+and databases stay in Spider.
+
+## Qualities, in the order that breaks ties
+
+Security, robustness, operation, clarity, performance. Performance is last
+only to break ties: every protection is measured on its own
+(`bench/server` in the Spider repository).
+
+## Parts
+
+Each part is a folder under `src/` and a Zig module of its own.
+
+| Part | What it does |
+|---|---|
+| `api` | The public API: re-exports `handler` and `server`. |
+| `server` | The process: one configuration, validated before any socket opens and frozen after, the Workers, Shutdown. |
+| `worker` | One per core: accepts connections and owns each one for its whole life; refuses a connection before its memory budget would run out. |
+| `connection` | The loop of one connection, one implementation per HTTP version behind one surface. |
+| `stream` | One request and its response: an explicit state machine (input half, output half, ended with a cause), the body read on demand, writes with backpressure, Cancel. |
+| `transport` | Bytes and deadlines: read, write, close; every wait takes a deadline. Knows nothing of HTTP. |
+| `handler` | The seam: Request, Response, Cancel, ConnInfo. |
+| `codec` | Bytes to messages and back, per HTTP version. No I/O, no clock, no runtime. |
+| `limits` | Every ceiling and deadline, as data. |
+| `memory` | Memory scopes: request arena freed in one piece, connection buffers with a ceiling, a pool. |
+| `events` | The closed list of events the server emits, to one function the application registers. |
+| `runtime` | What the server needs from the runtime: tasks, waits with deadlines, cancelation, a monotonic clock. The server is given a `std.Io`. |
+
+## Who may import whom
+
+Imports only go down this table. `build.zig` gives each module only the
+modules listed here, and Zig refuses a file outside a module's folder, so
+any other import fails to compile.
+
+| Part | May import |
+|---|---|
+| `api` | handler, server |
+| `server` | worker, limits, memory, events, runtime |
+| `worker` | connection, transport, limits, memory, events, runtime |
+| `connection` | stream, codec, transport, limits, memory, events |
+| `stream` | handler, limits, memory, events |
+| `transport` | runtime |
+| `handler`, `codec`, `limits`, `memory`, `events`, `runtime` | nothing |
+
+`handler` declares Body and Cancel as interfaces; `stream` implements them.
+
+## The handler seam
+
+- The server type is `Server(Handler)`: the handler is known at compile
+  time and called directly, never through a function pointer per request.
+- Request parts are borrowed from the stream and valid until the handler
+  returns; a framework points at them instead of copying.
+- The request arena is the server's; a framework uses it as its own.
+- Head errors (400, 413, 414, 431) are answered by the server without
+  calling the handler. A handler that fails before the response head
+  gets a generic 500; after it, the connection closes without finishing
+  the body. An incomplete body is never ended as if it were complete.
+- Cancel (peer gone, request deadline, Shutdown) cancels the handler's
+  task through `std.Io` (`error.Canceled`) and can be polled.
+- The server frames the response (Content-Length or chunked) and owns
+  the hop-by-hop headers.
+
+## Rules the tests prove
+
+1. No wait without a deadline.
+2. Every stream ends with a cause, and every end emits an event.
+3. A scope's memory is freed exactly once, after the handler returned.
+4. An incomplete body is never ended as complete.
+5. Shutdown never drops a stream before the drain deadline.
+6. An HTTP/1.1 parse error always closes the connection.

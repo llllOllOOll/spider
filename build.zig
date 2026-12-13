@@ -704,10 +704,11 @@ pub fn build(b: *std.Build) void {
     run_doc_check.has_side_effects = true;
     run_doc_check.addDirectoryArg(b.path("."));
     run_doc_check.addArgs(&.{
-        "src",            "modules/pg/src",     "modules/sqlite/src", "modules/pacman/src",
-        "modules/r2/src", "modules/qrcode/src", "modules/xlsx/src",   "modules/mssql/src",
-        "--skip",         "src/cli/",           "--skip",             "/std_http/",
-        "--skip",         "/pg_driver_impl/",   "--skip",             "/templates/",
+        "src",                   "modules/pg/src",     "modules/sqlite/src", "modules/pacman/src",
+        "modules/r2/src",        "modules/qrcode/src", "modules/xlsx/src",   "modules/mssql/src",
+        "modules/dragonfly/src", "--skip",             "src/cli/",           "--skip",
+        "/std_http/",            "--skip",             "/pg_driver_impl/",   "--skip",
+        "/templates/",
     });
     test_step.dependOn(&run_doc_check.step);
     // spider.version (src/version.zig) says the version of build.zig.zon.
@@ -1083,6 +1084,13 @@ pub fn build(b: *std.Build) void {
     });
     const test_qrcode_step = b.step("test-qrcode", "Run QR code module tests");
     test_qrcode_step.dependOn(&b.addRunArtifact(qrcode_test).step);
+
+    // test-dragonfly — the server package's own tests (std only). Its
+    // build gives each part only the parts it may import, so this step
+    // also proves the dependency rules of modules/dragonfly/docs/architecture.md.
+    const dragonfly_dep = b.dependency("dragonfly", .{ .target = target, .optimize = optimize });
+    const test_dragonfly_step = b.step("test-dragonfly", "Run the Dragonfly server package tests");
+    test_dragonfly_step.dependOn(&dragonfly_dep.builder.top_level_steps.get("test").?.step);
 
     // Every step (test, test-pg, test-sqlite, test-e2e, ...) first prunes
     // the cache: Zig never removes old outputs, and the suites run all day.

@@ -1,0 +1,7 @@
+.{
+    .name = .dragonfly,
+    .version = "0.1.0",
+    .fingerprint = 0x5d931055a4496fa1,
+    .paths = .{""},
+    .dependencies = .{},
+}

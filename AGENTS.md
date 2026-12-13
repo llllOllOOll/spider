@@ -42,6 +42,8 @@ All from the repo root.
 | R2 module tests | `zig build test-r2` | — (signing, addresses, config; no network) |
 | xlsx module tests | `zig build test-xlsx` | — (`cd modules/xlsx && zig build test-libreoffice` needs LibreOffice) |
 | QR code module tests | `zig build test-qrcode` | — |
+| Dragonfly (the HTTP server package) tests | `zig build test-dragonfly` | — (also proves its import rules: `modules/dragonfly/docs/architecture.md`) |
+| Server benchmark | `bench/server/bench.sh` (see `bench/server/README.md`) | `oha` and `node` on `PATH` |
 | Template engine benchmark | `zig build bench-render -Doptimize=ReleaseFast` | — (the interpreter; Elroy is checked by `elroy_parity_test.zig`) |
 | Pages of a generated app at 9 widths, 320 px to 4K | `node scripts/layout_widths.mjs <url>...` (`SHOTS=<dir>`: screenshots) | the app running; Chromium, Node 22+ |
 | Format | `zig fmt <the files you touched>` | CI fails on an unformatted file (`zig fmt --check`) |
@@ -207,6 +209,8 @@ src/cli/              `spider` CLI; src/cli/templates/*.template = files it gene
                       the app; build.zig's devStep() + src/dev_notify_tool.zig)
 modules/pg|sqlite|r2|qrcode|xlsx   separate packages re-exported as spider.pg etc.
                       (opt-in: -Dpg/-Dsqlite/-Dr2/-Dqrcode/-Dxlsx; xlsx is std only)
+modules/dragonfly     Dragonfly, the HTTP server package (std only, one Zig module
+                      per part; docs/architecture.md says who may import whom)
 modules/pacman        the HTTP client (spider.http_client), always present; uses
                       its own copy of std's http/Client.zig (src/std_http/, with
                       the proxy TLS fix) — builds with an unmodified Zig

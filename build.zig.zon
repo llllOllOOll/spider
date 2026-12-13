@@ -7,6 +7,10 @@
         .pacman = .{
             .path = "modules/pacman",
         },
+        // Dragonfly, the HTTP server (std only); `zig build test-dragonfly`.
+        .dragonfly = .{
+            .path = "modules/dragonfly",
+        },
         // Lazy: only fetched when an app (or this repo) builds with
         // -Dio_backend=zio. The build script asks for it with
         // lazyDependency(); on a cold cache the first configure pass comes
