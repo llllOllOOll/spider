@@ -47,7 +47,7 @@ pub const Body = struct {
     pub fn init(framing: head.Framing, ceilings: Ceilings) Error!Body {
         const state: State = switch (framing) {
             .none => .done,
-            .length => |n| if (n > ceilings.body_bytes) return error.BodyTooLarge else .{ .length = n },
+            .length => |n| if (n > ceilings.body_bytes) return error.BodyTooLarge else if (n == 0) .done else .{ .length = n },
             .chunked => .size_line,
         };
         return .{ .state = state, .ceilings = ceilings };

@@ -8,6 +8,9 @@ const std = @import("std");
 /// connections, but around a thousand at once new ones wait in its queue
 /// and the threads' memory stays. See `docs/adr/0001-io-backend.md`.
 const IoBackend = enum { threaded, zio };
+/// The HTTP server under `Server.listen()`: std's (`core/app.zig`'s
+/// handleConnection) or Dragonfly (`modules/dragonfly`, `core/dragonfly_server.zig`).
+const HttpServer = enum { std, dragonfly };
 /// zio's event loop on Linux (`-Dzio_linux_backend`); other systems keep zio's own.
 const ZioLinuxBackend = enum { epoll, io_uring, auto };
 
@@ -401,8 +404,15 @@ pub fn build(b: *std.Build) void {
         "I/O backend for Server.listen(): zio (default, fibers on an event loop) or threaded (one thread per connection)",
     ) orelse .zio;
 
+    const http_server = b.option(
+        HttpServer,
+        "server",
+        "The HTTP server under Server.listen(): std (default) or dragonfly (modules/dragonfly)",
+    ) orelse .std;
+
     const build_options = b.addOptions();
     build_options.addOption(IoBackend, "io_backend", io_backend);
+    build_options.addOption(HttpServer, "server", http_server);
     // Whether spider.pg is part of this build (module migrations need it).
     build_options.addOption(bool, "pg", with_pg);
     const templates = b.option(
@@ -418,6 +428,7 @@ pub fn build(b: *std.Build) void {
     const build_options_mod = build_options.createModule();
 
     const pacman_dep = b.dependency("pacman", .{});
+    const dragonfly_dep = b.dependency("dragonfly", .{ .target = target, .optimize = optimize });
     const pg_dep = b.dependency("pg", .{ .target = target, .optimize = optimize });
     const zqlite_dep = b.dependency("zqlite", .{ .target = target, .optimize = optimize });
 
@@ -430,6 +441,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "pacman", .module = pacman_dep.module("pacman") },
             .{ .name = "pg", .module = pg_dep.module("pg") },
             .{ .name = "spider_build_options", .module = build_options_mod },
+            .{ .name = "dragonfly", .module = dragonfly_dep.module("dragonfly") },
         },
     });
 
@@ -1088,7 +1100,6 @@ pub fn build(b: *std.Build) void {
     // test-dragonfly — the server package's own tests (std only). Its
     // build gives each part only the parts it may import, so this step
     // also proves the dependency rules of modules/dragonfly/docs/architecture.md.
-    const dragonfly_dep = b.dependency("dragonfly", .{ .target = target, .optimize = optimize });
     const test_dragonfly_step = b.step("test-dragonfly", "Run the Dragonfly server package tests");
     test_dragonfly_step.dependOn(&dragonfly_dep.builder.top_level_steps.get("test").?.step);
 

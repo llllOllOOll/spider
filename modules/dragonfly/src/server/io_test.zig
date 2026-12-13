@@ -124,3 +124,26 @@ fn expectSecondRefused(config: @TypeOf(quick), reason: events.RefuseReason) !voi
     try std.testing.expectEqual(1, running.recorder.refused_count);
     try std.testing.expectEqual(reason, running.recorder.refused[0]);
 }
+
+test "a server serves on a listening socket it is given, TCP or Unix" {
+    const tcp_address: std.Io.net.IpAddress = try .parseIp4("127.0.0.1", 0);
+    const tcp = try Running.startListening(quick, try tcp_address.listen(io(), .{ .reuse_address = true }));
+    defer tcp.finish();
+    var peer = try tcp.connect();
+    defer peer.close();
+    try peer.send("GET /hello HTTP/1.1\r\nHost: a\r\n\r\n");
+    var got: [hello.len]u8 = undefined;
+    try std.testing.expectEqualStrings(hello, try peer.read(&got));
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/tmp/{s}/s.sock", .{tmp.sub_path});
+    const unix_address: std.Io.net.UnixAddress = try .init(path);
+    const unix = try Running.startListening(quick, try unix_address.listen(io(), .{}));
+    defer unix.finish();
+    var unix_peer: harness.Peer = .{ .stream = try unix_address.connect(io()) };
+    defer unix_peer.close();
+    try unix_peer.send("GET /hello HTTP/1.1\r\nHost: a\r\n\r\n");
+    try std.testing.expectEqualStrings(hello, try unix_peer.read(&got));
+}

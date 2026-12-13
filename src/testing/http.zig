@@ -251,9 +251,11 @@ pub fn start(comptime run: anytype) !App {
     if (Once.app) |app| return app;
     if (Once.failure) |err| return err;
 
-    var threaded: std.Io.Threaded = .init(std.heap.smp_allocator, .{});
-    defer threaded.deinit();
-    const io = threaded.io();
+    // Not an Io.Threaded of its own: one made here and ended while the
+    // server runs would put back the default action of the signal the
+    // server's cancellations use (std saves and restores it per instance),
+    // and the process would die on the next one.
+    const io = std.Io.Threaded.global_single_threaded.io();
 
     const port = try freePort(io);
     test_port.set(port);

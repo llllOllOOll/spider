@@ -36,6 +36,14 @@ pub const Frame = struct {
     };
 };
 
+// internal: whether a request asks for a WebSocket (Upgrade: websocket,
+// with a key), checked before the socket is taken for the handshake.
+pub fn wantsUpgrade(headers: *const std.StringHashMapUnmanaged([]const u8)) bool {
+    const upgrade = headers.get("Upgrade") orelse headers.get("upgrade") orelse return false;
+    if (!std.ascii.eqlIgnoreCase(upgrade, "websocket")) return false;
+    return (headers.get("Sec-WebSocket-Key") orelse headers.get("sec-websocket-key")) != null;
+}
+
 pub const Server = struct {
     stream: net.Stream,
     io: std.Io,
@@ -78,9 +86,7 @@ pub const Server = struct {
     }
 
     pub fn handshake(self: *Server, allocator: std.mem.Allocator, headers: *const std.StringHashMapUnmanaged([]const u8)) !bool {
-        const upgrade = headers.get("Upgrade") orelse headers.get("upgrade") orelse return false;
-        if (!std.ascii.eqlIgnoreCase(upgrade, "websocket")) return false;
-
+        if (!wantsUpgrade(headers)) return false;
         const key = headers.get("Sec-WebSocket-Key") orelse headers.get("sec-websocket-key") orelse return false;
 
         var accept_buf: [32]u8 = undefined;

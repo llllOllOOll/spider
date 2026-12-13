@@ -13,6 +13,7 @@ pub const Fake = struct {
     sent: [256]u8 = undefined,
     sent_len: usize = 0,
     finished: bool = false,
+    buffered: []const u8 = "",
 
     pub fn readBody(fake: *Fake, buffer: []u8) exchange.ExchangeError!usize {
         if (fake.body.len == 0) {
@@ -41,6 +42,10 @@ pub const Fake = struct {
     pub fn finish(fake: *Fake) exchange.ExchangeError!void {
         if (fake.write_failure) |failure| return failure;
         fake.finished = true;
+    }
+
+    pub fn takeOver(fake: *Fake) exchange.ExchangeError!handler.Taken {
+        return .{ .stream = undefined, .buffered = fake.buffered };
     }
 
     pub fn body_sent(fake: *const Fake) []const u8 {

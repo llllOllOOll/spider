@@ -22,7 +22,7 @@ pub const parts = [_]Part{
     .{ .name = "server", .imports = &.{ "worker", "limits", "memory", "events", "runtime" }, .io_tests = true, .test_imports = &.{"handler"} },
     .{ .name = "worker", .imports = &.{ "connection", "transport", "limits", "memory", "events", "runtime" } },
     .{ .name = "connection", .imports = &.{ "stream", "handler", "codec", "transport", "limits", "memory", "events", "runtime" }, .io_tests = true },
-    .{ .name = "stream", .imports = &.{ "handler", "limits", "memory", "events" } },
+    .{ .name = "stream", .imports = &.{ "handler", "limits", "memory", "events", "runtime" } },
     .{ .name = "transport", .imports = &.{"runtime"}, .io_tests = true },
     .{ .name = "handler", .imports = &.{} },
     .{ .name = "codec", .imports = &.{} },
@@ -55,6 +55,8 @@ pub fn build(b: *std.Build) void {
     });
     root.addImport("handler", modules[indexOf("handler")]);
     root.addImport("server", modules[indexOf("server")]);
+    root.addImport("limits", modules[indexOf("limits")]);
+    root.addImport("events", modules[indexOf("events")]);
 
     const test_step = b.step("test", "Run the tests of every part");
     for (modules ++ [_]*std.Build.Module{root}) |module| {

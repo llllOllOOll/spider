@@ -18,7 +18,7 @@ Each part is a folder under `src/` and a Zig module of its own.
 
 | Part | What it does |
 |---|---|
-| `api` | The public API: re-exports `handler` and `server`. |
+| `api` | The public API: re-exports `handler`, `server`, `limits` and `events`. |
 | `server` | The process: one configuration, validated before any socket opens and frozen after, the Workers, Shutdown. |
 | `worker` | Accepts connections and owns each one for its whole life (memory, task, socket); refuses a connection at accept when it would pass the connection or memory ceiling. One Worker for now; one per core later. |
 | `connection` | The loop of one connection, one implementation per HTTP version behind one surface. |
@@ -39,11 +39,11 @@ any other import fails to compile.
 
 | Part | May import |
 |---|---|
-| `api` | handler, server |
+| `api` | handler, server, limits, events |
 | `server` | worker, limits, memory, events, runtime |
 | `worker` | connection, transport, limits, memory, events, runtime |
 | `connection` | stream, handler, codec, transport, limits, memory, events, runtime |
-| `stream` | handler, limits, memory, events |
+| `stream` | handler, limits, memory, events, runtime |
 | `transport` | runtime |
 | `handler`, `codec`, `limits`, `memory`, `events`, `runtime` | nothing |
 
@@ -65,6 +65,14 @@ sockets). `std.Io.Threaded` does not: a write it has started on a
 blocking socket waits for the kernel to take every byte, past any
 deadline. Reads are bounded on both.
 
+`std.Io.Threaded` interrupts a canceled wait with SIGIO. Each instance
+installs a handler that does nothing and, when it ends, puts back the
+action it found, so an instance made before the server and ended while
+it runs (a test runner makes one per test) leaves the default action,
+which ends the process on the next cancelation. Before each cancelation
+the server puts the handler back when it finds the default action
+(`runtime.keepCancelSignal`); a handler of someone else's is left alone.
+
 The tests over real sockets (`src/<part>/io_test.zig`) run on zio, in
 modules of their own that only `zig build test` builds (`src/test_io`).
 zio is a lazy dependency fetched by those tests alone: an application
@@ -84,7 +92,22 @@ that uses Dragonfly gets the std only.
 - Cancel (peer gone, request deadline, Shutdown) cancels the handler's
   task through `std.Io` (`error.Canceled`) and can be polled.
 - The server frames the response (Content-Length or chunked) and owns
-  the hop-by-hop headers.
+  the hop-by-hop headers. A handler's `Connection: close` closes the
+  connection after its response.
+- The server owns `Expect`: 100-continue is sent when the handler first
+  reads a body there is to wait for; any other expectation is answered
+  417 before the handler runs (before the body's size is checked). A
+  POST, PUT, PATCH or QUERY with no framing has an empty body and its
+  connection closes after the answer: a body sent anyway must not be
+  read as the next request.
+- `response.takeOver()`, before anything was written, gives the
+  handler the socket and the bytes already read past the head; the
+  server writes nothing more and closes the connection when the handler
+  returns (cause `taken_over`). It is how a framework runs its own
+  protocol on the connection (an event stream, a WebSocket).
+- `Settings.listen` is an address to bind, or a listening socket made
+  elsewhere (a Unix socket, an inherited descriptor), which the server
+  then owns.
 
 ## Shutdown
 

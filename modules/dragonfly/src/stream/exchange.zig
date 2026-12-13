@@ -7,6 +7,7 @@
 //!     sendHead(*Exchange, u16, []const Field, ?u64) ExchangeError!void
 //!     sendBody(*Exchange, []const u8) ExchangeError!void
 //!     finish(*Exchange) ExchangeError!void            // the body is complete
+//!     takeOver(*Exchange) ExchangeError!handler.Taken // the handler takes the connection
 //!
 //! The rules of the handler seam live here:
 //! - a handler that fails, or returns without responding, before the head
@@ -51,9 +52,11 @@ pub fn Stream(comptime Exchange: type) type {
             /// The head is sent; `length` is the declared length, if any.
             body: struct { length: ?u64, sent: u64 = 0 },
             ended,
+            /// The handler took the connection over: nothing more is sent.
+            taken,
         };
 
-        const response_vtable: handler.Response.VTable = .{ .start = start, .write = write, .end = end };
+        const response_vtable: handler.Response.VTable = .{ .start = start, .write = write, .end = end, .takeOver = takeOver };
 
         /// Calls the handler once and says how the stream ended.
         pub fn run(self: *Self, app: anytype, request: handler.Request) End {
@@ -83,11 +86,16 @@ pub fn Stream(comptime Exchange: type) type {
                 const replaced = self.failure == null or self.failure.? == error.Canceled;
                 if (replaced) self.failure = cause;
             }
+            if (self.output == .taken) {
+                const cause = if (self.pending_cancel) |cancel_cause| causeOf(cancel_cause) else .taken_over;
+                return .{ .cause = cause, .keep_alive = false };
+            }
             if (self.failure) |failure| return self.closeFailed(failure);
             return switch (self.output) {
                 .not_started => self.answer(500, .handler_failed),
                 .body => .{ .cause = .handler_failed, .keep_alive = false },
                 .ended => .{ .cause = if (handler_failed) .handler_failed else .completed, .keep_alive = true },
+                .taken => unreachable,
             };
         }
 
@@ -107,6 +115,14 @@ pub fn Stream(comptime Exchange: type) type {
             self.exchange.sendHead(status, &.{}, 0) catch return .{ .cause = cause, .keep_alive = false };
             self.exchange.finish() catch return .{ .cause = cause, .keep_alive = false };
             return .{ .cause = cause, .keep_alive = true };
+        }
+
+        fn takeOver(context: *anyopaque) handler.Error!handler.Taken {
+            const self: *Self = @ptrCast(@alignCast(context));
+            if (self.output != .not_started) return error.ResponseStarted;
+            const taken = self.exchange.takeOver() catch |err| return self.fail(err);
+            self.output = .taken;
+            return taken;
         }
 
         fn readBody(context: *anyopaque, buffer: []u8) handler.Error!usize {

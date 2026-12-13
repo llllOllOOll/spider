@@ -65,6 +65,33 @@ test "a handler that ends in time is not disturbed" {
     try std.testing.expectEqualStrings("ok", fake.body_sent());
 }
 
+test "the guard's cancelations survive an Io that put back the default action of their signal" {
+    // std.Io.Threaded interrupts a canceled wait with SIGIO, whose handler
+    // each instance installs and, when it ends, puts back as it found it:
+    // an instance made before the server and ended while it runs leaves
+    // the default action, which ends the process. That is what this sets.
+    if (comptime !has_sig_io) return error.SkipZigTest;
+    var held: std.posix.Sigaction = undefined;
+    const default: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.DFL }, .mask = std.posix.sigemptyset(), .flags = 0 };
+    std.posix.sigaction(.IO, &default, &held);
+    defer std.posix.sigaction(.IO, &held, null);
+
+    const Quick = struct {
+        pub fn serve(_: *@This(), _: *handler.Request, response: *handler.Response) !void {
+            try response.send(200, &.{}, "ok");
+        }
+    };
+    for (0..20) |_| {
+        var fake: Fake = .{};
+        var app: Quick = .{};
+        var trigger: guard.Trigger = .{};
+        const end = try runGuarded(&fake, &app, .{ .deadline = inMs(1000), .trigger = &trigger, .grace = grace });
+        try std.testing.expectEqual(exchange.Cause.completed, end.cause);
+    }
+}
+
+const has_sig_io = std.posix.Sigaction != void and @hasField(std.posix.SIG, "IO");
+
 test "the request's deadline cancels the handler's waits" {
     var fake: Fake = .{};
     var app: Sleeper = .{};

@@ -24,6 +24,26 @@ const App = struct {
         if (eql(target, "/hello")) return response.send(200, &.{.{ .name = "Content-Type", .value = "text/plain" }}, "hello");
         if (eql(target, "/echo")) return echo(request, response);
         if (eql(target, "/fail")) return error.DatabaseDown;
+        if (eql(target, "/read-nothing")) {
+            var buffer: [8]u8 = undefined;
+            _ = try request.body.read(&buffer);
+            return response.send(200, &.{}, "");
+        }
+        if (eql(target, "/closing")) return response.send(200, &.{.{ .name = "Connection", .value = "close" }}, "");
+        if (eql(target, "/many-fields")) {
+            var fields: [100]handler.Field = undefined;
+            for (&fields) |*field| field.* = .{ .name = "X-Item", .value = "yes" };
+            return response.send(200, &fields, "");
+        }
+        if (eql(target, "/take")) {
+            const taken = try response.takeOver();
+            var buffer: [64]u8 = undefined;
+            var writer = taken.stream.writer(request.io, &buffer);
+            try writer.interface.writeAll("RAW:");
+            try writer.interface.writeAll(taken.buffered);
+            try writer.interface.flush();
+            return;
+        }
         if (eql(target, "/big-arena")) {
             _ = try request.arena.alloc(u8, 1024 * 1024);
             return response.send(200, &.{}, "");
@@ -66,7 +86,7 @@ const Server = struct {
     fn run(server: *Server, accepted: std.Io.net.Stream) void {
         var app: App = .{};
         var read: [2048]u8 = undefined;
-        var write: [1024]u8 = undefined;
+        var write: [4096]u8 = undefined;
         var request_fields: [16]codec.h1.head.Field = undefined;
         var handler_fields: [16]handler.Field = undefined;
         var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
@@ -380,4 +400,71 @@ test "every request, refused head and dropped field is an event" {
     try std.testing.expectEqual(events.EndCause.handler_failed, seen[3].request_ended.cause);
     try std.testing.expectEqual(500, seen[3].request_ended.status);
     try std.testing.expectEqual(400, seen[4].head_refused.status);
+}
+
+test "a handler that takes the connection over speaks on it, then the connection closes" {
+    var server = serverWith(small, .{});
+    const client = try Client.open(&server);
+    defer client.close();
+    try client.send("GET /take HTTP/1.1\r\nHost: a\r\n\r\nearly");
+    try client.expect("RAW:early");
+    try client.expectClosed();
+    try std.testing.expectEqual(events.EndCause.taken_over, server.recorder.seen[0].request_ended.cause);
+}
+
+test "100-continue is sent only when there is a body to wait for" {
+    var server = serverWith(small, .{});
+    const client = try Client.open(&server);
+    defer client.close();
+    try client.send("POST /read-nothing HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\nExpect: 100-continue\r\n\r\n");
+    try client.expect("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    try client.send("GET /read-nothing HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\n\r\n");
+    try client.expect("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+}
+
+test "an expectation the server does not know is refused with 417, before the body's size" {
+    for ([_][]const u8{
+        "POST /read-nothing HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nExpect: something\r\n\r\nhello",
+        "POST /read-nothing HTTP/1.1\r\nHost: a\r\nContent-Length: 4000000000\r\nExpect: something\r\n\r\n",
+    }) |request| {
+        var server = serverWith(small, .{});
+        const client = try Client.open(&server);
+        defer client.close();
+        try client.send(request);
+        try client.expect("HTTP/1.1 417 Expectation Failed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        try client.expectClosed();
+    }
+}
+
+test "a request that may carry a body but declares no framing closes the connection after its answer" {
+    var server = serverWith(small, .{});
+    const client = try Client.open(&server);
+    defer client.close();
+    // A body sent anyway, until the connection closes, must not be read
+    // as the next request.
+    try client.send("POST /read-nothing HTTP/1.1\r\nHost: a\r\n\r\nGET /smuggled HTTP/1.1\r\n\r\n");
+    try client.expect("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    try client.expectClosed();
+}
+
+test "a handler's Connection: close closes the connection after its response" {
+    var server = serverWith(small, .{});
+    const client = try Client.open(&server);
+    defer client.close();
+    try client.send("GET /closing HTTP/1.1\r\nHost: a\r\n\r\n");
+    try client.expect("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    try client.expectClosed();
+}
+
+test "a response may have more fields than fit on the stack" {
+    var server = serverWith(small, .{});
+    const client = try Client.open(&server);
+    defer client.close();
+    try client.send("GET /many-fields HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n");
+    var expected: std.ArrayList(u8) = .empty;
+    defer expected.deinit(std.testing.allocator);
+    try expected.appendSlice(std.testing.allocator, "HTTP/1.1 200 OK\r\n");
+    for (0..100) |_| try expected.appendSlice(std.testing.allocator, "X-Item: yes\r\n");
+    try expected.appendSlice(std.testing.allocator, "Content-Length: 0\r\nConnection: close\r\n\r\n");
+    try client.expect(expected.items);
 }

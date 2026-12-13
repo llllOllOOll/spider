@@ -30,8 +30,8 @@ const head = codec.h1.head;
 const body = codec.h1.body;
 const response = codec.h1.response;
 
-/// A response with more fields than this is refused (500): the fields are
-/// converted to the codec's type on the stack.
+/// Response fields converted to the codec's type on the stack; more go in
+/// the request arena.
 const max_response_fields = 64;
 
 const continue_line = "HTTP/1.1 100 Continue\r\n\r\n";
@@ -208,10 +208,12 @@ pub fn H1(comptime App: type) type {
         fn serveOne(self: *Self, request_head: head.Head, last: bool) bool {
             self.start += request_head.len;
             self.body_base = self.start;
-            self.current = self.begin(request_head, last) catch {
-                // The only refusal of `begin`: a Content-Length past the
-                // body ceiling. No stream ran, so it is a refused head.
-                self.refuseStatus(413);
+            self.current = self.begin(request_head, last) catch |err| {
+                // No stream ran, so it is a refused head.
+                self.refuseStatus(switch (err) {
+                    error.ExpectationFailed => 417,
+                    error.BodyTooLarge => 413,
+                });
                 return false;
             };
             _ = self.arena.reset(.{ .retain_with_limit = self.options.limits.request_memory_retain_bytes });
@@ -228,15 +230,21 @@ pub fn H1(comptime App: type) type {
             return self.drainBody();
         }
 
-        fn begin(self: *Self, request_head: head.Head, last: bool) body.Error!Current {
+        /// The request's state, or why it is refused before its handler:
+        /// an expectation the server does not know (checked first: it
+        /// stands whatever the body), or a Content-Length past the ceiling.
+        fn begin(self: *Self, request_head: head.Head, last: bool) error{ ExpectationFailed, BodyTooLarge }!Current {
             const http_1_1 = request_head.version == .http_1_1;
+            if (http_1_1 and unknownExpectation(request_head.fields)) return error.ExpectationFailed;
+            const request_body: body.Body = body.Body.init(request_head.framing, self.bodyCeilings()) catch return error.BodyTooLarge;
             return .{
                 .target = request_head.target,
                 .version = request_head.version,
                 .head_request = std.mem.eql(u8, request_head.method, "HEAD"),
-                .keep_alive = !last and !self.tooOld() and !self.draining() and wantsKeepAlive(request_head),
-                .expects_continue = http_1_1 and hasToken(request_head.fields, "expect", "100-continue"),
-                .body = try .init(request_head.framing, self.bodyCeilings()),
+                .keep_alive = !last and !self.tooOld() and !self.draining() and wantsKeepAlive(request_head) and !unframedBody(request_head),
+                // With no body to wait for, the client gets its answer only.
+                .expects_continue = http_1_1 and !request_body.ended() and hasToken(request_head.fields, "expect", "100-continue"),
+                .body = request_body,
             };
         }
 
@@ -266,7 +274,10 @@ pub fn H1(comptime App: type) type {
                 .peer = null,
             };
             var watch = self.startPeerWatch();
-            defer if (watch) |*task| task.cancel(self.io);
+            defer if (watch) |*task| {
+                runtime.keepCancelSignal();
+                task.cancel(self.io);
+            };
             if (watch != null) guard.peer = &self.peer;
             return stream.runGuarded(exchange, self.io, self.app, request, guard) catch exchange.run(self.app, request);
         }
@@ -373,16 +384,26 @@ pub fn H1(comptime App: type) type {
         }
 
         pub fn sendHead(self: *Self, status: u16, fields: []const handler.Field, length: ?u64) stream.ExchangeError!void {
-            if (fields.len > max_response_fields) return error.InvalidResponse;
-            var converted: [max_response_fields]response.Field = undefined;
-            for (fields, converted[0..fields.len]) |field, *to| to.* = .{ .name = field.name, .value = field.value };
+            var on_stack: [max_response_fields]response.Field = undefined;
+            const converted = if (fields.len <= on_stack.len)
+                on_stack[0..fields.len]
+            else
+                self.arena.allocator().alloc(response.Field, fields.len) catch return error.InvalidResponse;
+            var closes = false;
+            for (fields, converted) |field, *to| {
+                to.* = .{ .name = field.name, .value = field.value };
+                if (std.ascii.eqlIgnoreCase(field.name, "connection") and hasCloseToken(field.value)) closes = true;
+            }
             const written = response.writeHead(self.buffers.write, .{
                 .status = status,
-                .fields = converted[0..fields.len],
+                .fields = converted,
                 .length = length,
                 .request_version = self.current.version,
                 .head_request = self.current.head_request,
-                .keep_alive = self.current.keep_alive and !self.draining(),
+                // The handler may ask for the connection to close after
+                // its response (`Connection: close`); the field itself is
+                // the server's to write.
+                .keep_alive = self.current.keep_alive and !self.draining() and !closes,
             }) catch return error.InvalidResponse;
             if (written.dropped > 0) {
                 self.options.events.emit(.{ .fields_dropped = .{ .target = self.current.target, .count = written.dropped } });
@@ -392,6 +413,15 @@ pub fn H1(comptime App: type) type {
             self.current.keep_alive = written.keep_alive;
             self.current.head_len = written.len;
             self.current.expects_continue = false;
+        }
+
+        /// The handler takes the socket, with the bytes read past the
+        /// request; the connection carries no other request.
+        pub fn takeOver(self: *Self) stream.ExchangeError!handler.Taken {
+            const taken: handler.Taken = .{ .stream = self.tcp.stream, .buffered = self.buffered() };
+            self.start = self.end;
+            self.current.keep_alive = false;
+            return taken;
         }
 
         pub fn sendBody(self: *Self, bytes: []const u8) stream.ExchangeError!void {
@@ -526,11 +556,40 @@ fn wantsKeepAlive(request_head: head.Head) bool {
 /// Whether a field named `name` lists `token`, case aside.
 fn hasToken(fields: []const head.Field, name: []const u8, token: []const u8) bool {
     for (fields) |field| {
-        if (!std.ascii.eqlIgnoreCase(field.name, name)) continue;
-        var tokens = std.mem.tokenizeAny(u8, field.value, ", \t");
-        while (tokens.next()) |item| {
-            if (std.ascii.eqlIgnoreCase(item, token)) return true;
-        }
+        if (std.ascii.eqlIgnoreCase(field.name, name) and listHas(field.value, token)) return true;
+    }
+    return false;
+}
+
+/// An Expect field whose value is not 100-continue.
+fn unknownExpectation(fields: []const head.Field) bool {
+    for (fields) |field| {
+        if (std.ascii.eqlIgnoreCase(field.name, "expect") and !std.ascii.eqlIgnoreCase(std.mem.trim(u8, field.value, " \t"), "100-continue")) return true;
+    }
+    return false;
+}
+
+/// A method that usually carries a body, with no framing: its body is
+/// empty, but a client that sends one anyway (until the connection
+/// closes) would have it read as the next request, so the connection
+/// closes after the answer.
+fn unframedBody(request_head: head.Head) bool {
+    if (request_head.framing != .none) return false;
+    for ([_][]const u8{ "POST", "PUT", "PATCH", "QUERY" }) |method| {
+        if (std.mem.eql(u8, request_head.method, method)) return true;
+    }
+    return false;
+}
+
+fn hasCloseToken(value: []const u8) bool {
+    return listHas(value, "close");
+}
+
+/// Whether a comma-separated field value lists `token`, in any case.
+fn listHas(value: []const u8, token: []const u8) bool {
+    var tokens = std.mem.tokenizeAny(u8, value, ", \t");
+    while (tokens.next()) |item| {
+        if (std.ascii.eqlIgnoreCase(item, token)) return true;
     }
     return false;
 }

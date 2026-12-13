@@ -214,6 +214,13 @@ pub const WsRouteHub = struct {
     threaded: std.Io.Threaded,
 };
 
+// internal: how a server that lends the socket only when asked gives it
+// to the handler (`Ctx.rawStream`).
+pub const TakeOver = struct {
+    context: *anyopaque,
+    take: *const fn (context: *anyopaque) anyerror!std.Io.net.Stream,
+};
+
 /// The request, and what builds the response: every handler and middleware
 /// receives a `*Ctx`.
 ///
@@ -252,7 +259,12 @@ pub const Ctx = struct {
     // internal: the methods the path does have routes for, when the request's
     // method has none (the `Allow` of a 405).
     _allow: ?[]const u8 = null,
+    /// The connection's socket; with `_take_over` set, only its address
+    /// is real until `rawStream` takes it.
     _stream: std.Io.net.Stream = undefined,
+    // internal: set when the server lends the socket only to a handler that
+    // asks for it (Dragonfly); `rawStream` takes it.
+    _take_over: ?TakeOver = null,
     _headers: std.StringHashMapUnmanaged([]const u8) = .{},
     _decorations: ?*const anyopaque = null,
     _last_template: ?[]const u8 = null,
@@ -1157,6 +1169,18 @@ pub const Ctx = struct {
             }
         }
         return null;
+    }
+
+    // internal: the connection's socket, for a handler that speaks on it
+    // itself (SSE, WebSocket, a stream route). On a server that lends it
+    // only when asked, this takes the connection over: no HTTP response
+    // goes out for this request afterwards.
+    pub fn rawStream(self: *Ctx) !std.Io.net.Stream {
+        if (self._take_over) |take_over| {
+            self._stream = try take_over.take(take_over.context);
+            self._take_over = null;
+        }
+        return self._stream;
     }
 
     /// The immediate TCP peer's address (no port), allocated in `arena`.

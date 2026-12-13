@@ -320,9 +320,10 @@ pub fn buildHandler(comptime handler: fn (*Sse) anyerror!void) Handler {
             std.Io.random(ctx._io, &rand_buf);
             const conn_id = std.mem.readInt(u64, &rand_buf, .little);
 
+            const raw = try ctx.rawStream();
             try hub.add(.{
                 .id = conn_id,
-                .stream = ctx._stream,
+                .stream = raw,
                 .type = .sse,
                 .watch = ctx._watch,
                 .head = head.items,
@@ -330,7 +331,7 @@ pub fn buildHandler(comptime handler: fn (*Sse) anyerror!void) Handler {
             defer hub.remove(conn_id);
 
             var sse = Sse{
-                ._stream = ctx._stream,
+                ._stream = raw,
                 ._hub = hub,
                 ._conn_id = conn_id,
                 .params = ctx.params,

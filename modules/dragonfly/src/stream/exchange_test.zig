@@ -229,3 +229,41 @@ test "a peer gone, a deadline or a cancelation ends the stream without an answer
         try expectEnd(run(&fake_write, &sender), case[1], false);
     }
 }
+
+test "a handler that takes the connection over gets it, and the stream ends taken over" {
+    const App = struct {
+        got: []const u8 = "",
+        pub fn serve(app: *@This(), _: *handler.Request, response: *handler.Response) !void {
+            const taken = try response.takeOver();
+            app.got = taken.buffered;
+        }
+    };
+    var fake: Fake = .{ .buffered = "early" };
+    var app: App = .{};
+    try expectEnd(run(&fake, &app), .taken_over, false);
+    try std.testing.expectEqualStrings("early", app.got);
+    try std.testing.expectEqual(null, fake.status);
+}
+
+test "a connection cannot be taken over once the response started, nor answered once taken" {
+    const Late = struct {
+        pub fn serve(_: *@This(), _: *handler.Request, response: *handler.Response) !void {
+            try response.start(200, &.{}, null);
+            try std.testing.expectError(error.ResponseStarted, response.takeOver());
+            try response.end();
+        }
+    };
+    var fake: Fake = .{};
+    var late: Late = .{};
+    try expectEnd(run(&fake, &late), .completed, true);
+
+    const Twice = struct {
+        pub fn serve(_: *@This(), _: *handler.Request, response: *handler.Response) !void {
+            _ = try response.takeOver();
+            try std.testing.expectError(error.ResponseStarted, response.start(200, &.{}, null));
+        }
+    };
+    var other: Fake = .{};
+    var twice: Twice = .{};
+    try expectEnd(run(&other, &twice), .taken_over, false);
+}

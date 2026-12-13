@@ -116,7 +116,7 @@ pub fn buildHandler(comptime handler: fn (*Stream) anyerror!void) Handler {
     const W = struct {
         pub fn call(ctx: *Ctx) anyerror!Response {
             var stream = Stream{
-                ._stream = ctx._stream,
+                ._stream = try ctx.rawStream(),
                 ._watch = ctx._watch,
                 ._write_timeout_ms = ctx._stream_write_timeout_ms,
                 .params = ctx.params,

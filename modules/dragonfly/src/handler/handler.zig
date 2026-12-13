@@ -23,6 +23,14 @@ pub const ConnInfo = struct {
     peer: std.Io.net.IpAddress,
 };
 
+/// A connection a handler took over: its socket, and the bytes the server
+/// had read from it past the request (the start of what the peer sent
+/// next), which the handler reads first.
+pub const Taken = struct {
+    stream: std.Io.net.Stream,
+    buffered: []const u8,
+};
+
 /// What the body and the response fail with.
 pub const Error = error{
     /// The peer went away.
@@ -103,7 +111,17 @@ pub const Response = struct {
         start: *const fn (context: *anyopaque, status: u16, fields: []const Field, length: ?u64) Error!void,
         write: *const fn (context: *anyopaque, bytes: []const u8) Error!void,
         end: *const fn (context: *anyopaque) Error!void,
+        takeOver: *const fn (context: *anyopaque) Error!Taken,
     };
+
+    /// Gives the handler the connection itself, before any response was
+    /// sent: the handler then speaks to the peer on its own (an upgraded
+    /// protocol, a stream of events written from other tasks). The server
+    /// sends nothing more on it and closes it once the handler returned.
+    /// Fails with `error.ResponseStarted` once the head was sent.
+    pub fn takeOver(response: Response) Error!Taken {
+        return response.vtable.takeOver(response.context);
+    }
 
     /// Sends the head. `length` is the body's length, or null when it is
     /// not known yet; the server frames the body from it.

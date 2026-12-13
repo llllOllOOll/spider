@@ -8,6 +8,7 @@
 //! reports it stuck and keeps waiting: the request's memory and the
 //! stream are the handler's until it returns, so nothing is freed early.
 const std = @import("std");
+const runtime = @import("runtime");
 const handler = @import("handler");
 const events = @import("events");
 const exchange = @import("exchange.zig");
@@ -102,6 +103,7 @@ fn sleepUntil(io: std.Io, deadline: std.Io.Clock.Timestamp) std.Io.Cancelable!vo
 
 /// Cancels every task left and waits for them; true when the handler failed.
 fn cancelAll(select: *std.Io.Select(First)) bool {
+    runtime.keepCancelSignal();
     var failed = true;
     while (select.cancel()) |result| switch (result) {
         .handler => |handler_failed| failed = handler_failed,
@@ -118,6 +120,7 @@ const Waited = union(enum) {
 /// Cancels the handler and waits for it to return, reporting it stuck if
 /// it is still running when the grace period ends.
 fn cancelWithGrace(select: *std.Io.Select(First), io: std.Io, guard: Guard, target: []const u8) bool {
+    runtime.keepCancelSignal();
     var buffer: [2]Waited = undefined;
     var waiter: std.Io.Select(Waited) = .init(io, &buffer);
     waiter.concurrent(.canceled, cancelAll, .{select}) catch return cancelAll(select);

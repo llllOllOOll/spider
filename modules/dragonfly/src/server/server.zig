@@ -6,11 +6,19 @@ const std = @import("std");
 const worker = @import("worker");
 const limits = @import("limits");
 const events = @import("events");
+const runtime = @import("runtime");
+
+/// Where the server accepts connections.
+pub const Listen = union(enum) {
+    /// An address it binds; port 0 for any free port.
+    address: std.Io.net.IpAddress,
+    /// A socket the caller opened (TCP or Unix); the server closes it.
+    listener: std.Io.net.Server,
+};
 
 /// What the server is told besides its configuration.
 pub const Settings = struct {
-    /// Where it listens; port 0 for any free port.
-    address: std.Io.net.IpAddress,
+    listen: Listen,
     /// Where its events go.
     events: events.Sink = .{},
 };
@@ -20,7 +28,7 @@ pub const Settings = struct {
 ///
 /// ```zig
 /// var server: dragonfly.server.Server(App) = undefined;
-/// try server.init(gpa, io, &app, try limits.validate(.{}), .{ .address = address });
+/// try server.init(gpa, io, &app, try limits.validate(.{}), .{ .listen = .{ .address = address } });
 /// defer server.deinit();
 /// try server.run(); // until another task calls server.shutdown()
 /// ```
@@ -42,7 +50,10 @@ pub fn Server(comptime App: type) type {
         pub fn init(self: *Self, gpa: std.mem.Allocator, io: std.Io, app: *App, config: limits.Valid, settings: Settings) !void {
             self.* = .{
                 .io = io,
-                .listener = try settings.address.listen(io, .{ .reuse_address = true }),
+                .listener = switch (settings.listen) {
+                    .address => |address| try address.listen(io, .{ .reuse_address = true }),
+                    .listener => |listener| listener,
+                },
                 .listening = true,
                 .drain_ms = config.config.deadlines.drain_ms,
                 .worker = undefined,
@@ -61,6 +72,7 @@ pub fn Server(comptime App: type) type {
         pub fn run(self: *Self) std.Io.ConcurrentError!void {
             var accepting = try self.io.concurrent(worker.Worker(App).accept, .{ &self.worker, &self.listener });
             self.stopping.waitUncancelable(self.io);
+            runtime.keepCancelSignal();
             accepting.cancel(self.io);
             self.listener.deinit(self.io);
             self.listening = false;

@@ -7,6 +7,7 @@ const limits = @import("limits");
 const events = @import("events");
 const test_io = @import("test_io");
 const Server = @import("server.zig").Server;
+const Listen = @import("server.zig").Listen;
 
 pub fn io() std.Io {
     return test_io.io();
@@ -169,11 +170,26 @@ pub const Running = struct {
         const running = try std.testing.allocator.create(Running);
         errdefer std.testing.allocator.destroy(running);
         running.* = .{};
+        const address: std.Io.net.IpAddress = try .parseIp4("127.0.0.1", 0);
+        try running.startOn(config, .{ .address = address });
+        return running;
+    }
+
+    /// Like `start`, on the socket `on` says.
+    pub fn startOn(running: *Running, config: limits.Config, on: Listen) !void {
         try running.server.init(std.testing.allocator, io(), &running.app, try limits.validate(config), .{
-            .address = try .parseIp4("127.0.0.1", 0),
+            .listen = on,
             .events = .{ .context = &running.recorder, .emitFn = Recorder.emit },
         });
         running.task = try io().concurrent(Server(App).run, .{&running.server});
+    }
+
+    /// A server on a socket the test opened.
+    pub fn startListening(config: limits.Config, listener: std.Io.net.Server) !*Running {
+        const running = try std.testing.allocator.create(Running);
+        errdefer std.testing.allocator.destroy(running);
+        running.* = .{};
+        try running.startOn(config, .{ .listener = listener });
         return running;
     }
 

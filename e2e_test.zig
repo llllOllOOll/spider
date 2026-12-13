@@ -1236,7 +1236,7 @@ test "a POST with neither Content-Length nor Transfer-Encoding is answered and t
         errdefer std.debug.print("{s}\n--> {s}\n", .{ case[0], r.bytes });
         try std.testing.expect(r.closed_by_server);
         try std.testing.expect(std.mem.startsWith(u8, r.bytes, case[1]));
-        try std.testing.expect(std.mem.indexOf(u8, r.bytes, "connection: close") != null);
+        try std.testing.expect(std.ascii.findIgnoreCase(r.bytes, "connection: close") != null);
     }
 }
 

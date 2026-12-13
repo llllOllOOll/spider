@@ -11,6 +11,8 @@ pub const EndCause = enum(u8) {
     canceled,
     body_too_large,
     malformed_body,
+    /// The handler took the connection over (`Response.takeOver`).
+    taken_over,
 };
 
 /// Why a connection was refused at accept.

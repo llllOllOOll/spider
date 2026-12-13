@@ -104,7 +104,12 @@ fn runApp(p: u16) void {
     };
 }
 
-fn ensureStarted(io: std.Io) !void {
+/// Starts the app once, before the test makes its own Io: an Io.Threaded
+/// made earlier and ended while the server runs would put back the default
+/// action of the signal its cancellations use, and the process would die
+/// on the next one.
+fn ensureStarted() !void {
+    const io = std.Io.Threaded.global_single_threaded.io();
     try start_mutex.lock(io);
     defer start_mutex.unlock(io);
     if (started) return;
@@ -177,12 +182,12 @@ fn waitForCountAt(io: std.Io, arena: std.mem.Allocator, target: []const u8, want
 }
 
 fn fanOut(n: usize, room: []const u8) !void {
+    try ensureStarted();
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    try ensureStarted(io);
 
     const clients = try std.testing.allocator.alloc(SseClient, n);
     defer std.testing.allocator.free(clients);
@@ -223,12 +228,12 @@ test "sse: 60 simultaneous clients (30 tabs x team+user) all receive an event" {
 }
 
 test "sse: clients on different channels only get their own events" {
+    try ensureStarted();
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    try ensureStarted(io);
 
     var a: SseClient = undefined;
     var b: SseClient = undefined;
@@ -244,12 +249,12 @@ test "sse: clients on different channels only get their own events" {
 }
 
 test "sse: closed clients leave the hub" {
+    try ensureStarted();
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    try ensureStarted(io);
 
     // The room's own count: the hub's total also moves with the clients of
     // other tests that are still leaving.
@@ -270,12 +275,12 @@ fn emitNamed(io: std.Io, arena: std.mem.Allocator, room: []const u8, event_tag: 
 }
 
 test "sse: ONE connection subscribed to three channels receives events from all of them" {
+    try ensureStarted();
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    try ensureStarted(io);
 
     var c: SseClient = .{ .stream = undefined, .reader = undefined, .rbuf = undefined };
     try c.openPath(io, "/multi");
@@ -295,12 +300,12 @@ test "sse: ONE connection subscribed to three channels receives events from all 
 // This app has NO onError: default error mapping (statusForError).
 
 test "default errors (no onError): status mapping, JSON for fetch callers" {
+    try ensureStarted();
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    try ensureStarted(io);
 
     const html = try h.request(io, arena.allocator(), port, "/boom", .{});
     try std.testing.expectEqual(@as(u16, 403), html.status);
@@ -316,12 +321,12 @@ test "default errors (no onError): status mapping, JSON for fetch callers" {
 }
 
 test "sse: a handler that returns an error does not disturb the server" {
+    try ensureStarted();
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    try ensureStarted(io);
 
     var client: SseClient = .{ .stream = undefined, .reader = undefined, .rbuf = undefined };
     try client.openPath(io, "/failing");
@@ -334,10 +339,10 @@ test "sse: a handler that returns an error does not disturb the server" {
 }
 
 test "sse: when the handler returns, the server closes the stream" {
+    try ensureStarted();
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    try ensureStarted(io);
 
     var client: SseClient = .{ .stream = undefined, .reader = undefined, .rbuf = undefined };
     try client.openPath(io, "/failing");
@@ -353,12 +358,12 @@ test "sse: when the handler returns, the server closes the stream" {
 }
 
 test "sse: a message without a name carries its data and no event line" {
+    try ensureStarted();
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    try ensureStarted(io);
 
     var client: SseClient = undefined;
     try client.open(io, "unnamed");
@@ -374,12 +379,12 @@ test "sse: a message without a name carries its data and no event line" {
 }
 
 test "sse: a stream is not open for the client before its handler is on its channel" {
+    try ensureStarted();
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    try ensureStarted(io);
 
     // The handler of /slow joins its channel 300 ms after the request.
     var client: SseClient = undefined;
@@ -394,6 +399,7 @@ test "sse: a stream is not open for the client before its handler is on its chan
 }
 
 test "sse: an event emitted from a thread outside the server reaches the client, and the server lives on" {
+    try ensureStarted();
     // A worker or a job of the app runs on a thread of its own: its write
     // to an SSE stream is bounded by the write deadline like any other.
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
@@ -401,7 +407,6 @@ test "sse: an event emitted from a thread outside the server reaches the client,
     const io = threaded.io();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    try ensureStarted(io);
 
     var client: SseClient = undefined;
     try client.open(io, "outside");

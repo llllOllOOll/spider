@@ -46,6 +46,8 @@ const stream_mod = @import("../ws/stream.zig");
 const Sse = sse_mod.Sse;
 const Stream = stream_mod.Stream;
 const websocket = @import("../ws/websocket.zig");
+const dragonfly_server = @import("dragonfly_server.zig");
+const cancel_signal = @import("cancel_signal.zig");
 const Watchdog = @import("watchdog.zig").Watchdog;
 const timed_stream = @import("timed_stream.zig");
 const TimedReader = timed_stream.TimedReader;
@@ -326,9 +328,10 @@ test "isSaneRequestId" {
     try std.testing.expect(!isSaneRequestId(&long));
 }
 
-/// Incoming X-Request-Id when it looks sane (e.g. set by a reverse proxy, so
-/// its log lines and ours share one id), otherwise 16 random hex chars.
-fn makeRequestId(io: Io, arena: std.mem.Allocator, headers: std.StringHashMapUnmanaged([]const u8)) []const u8 {
+// Incoming X-Request-Id when it looks sane (e.g. set by a reverse proxy, so
+// its log lines and ours share one id), otherwise 16 random hex chars.
+// internal: shared by the servers in this folder.
+pub fn makeRequestId(io: Io, arena: std.mem.Allocator, headers: std.StringHashMapUnmanaged([]const u8)) []const u8 {
     var it = headers.iterator();
     while (it.next()) |e| {
         if (!std.ascii.eqlIgnoreCase(e.key_ptr.*, "X-Request-Id")) continue;
@@ -405,6 +408,24 @@ fn readChunkedBody(r: *Io.Reader, arena: std.mem.Allocator, max: u64, watch: *Wa
     return out.items;
 }
 
+// Adds a request header to `headers`. A header may come on several
+// lines (two Cookie lines, an X-Forwarded-For per proxy): they are one
+// list, joined in the order received. Names are the same in any letter
+// case. `name` and `value` must live as long as the map.
+// internal: shared by the servers in this folder.
+pub fn addHeader(headers: *std.StringHashMapUnmanaged([]const u8), arena: std.mem.Allocator, name: []const u8, value: []const u8) !void {
+    var it = headers.iterator();
+    const earlier = while (it.next()) |entry| {
+        if (std.ascii.eqlIgnoreCase(entry.key_ptr.*, name)) break entry.value_ptr;
+    } else null;
+    if (earlier) |held| {
+        const separator = if (std.ascii.eqlIgnoreCase(name, "cookie")) "; " else ", ";
+        held.* = try std.mem.concat(arena, u8, &.{ held.*, separator, value });
+        return;
+    }
+    try headers.put(arena, name, value);
+}
+
 fn headerIgnoreCase(headers: std.StringHashMapUnmanaged([]const u8), name: []const u8) ?[]const u8 {
     var it = headers.iterator();
     while (it.next()) |e| {
@@ -427,6 +448,7 @@ fn handleConnection(ctx: ConnCtx) error{Canceled}!void {
     var req_arena = ctx.arenas.take(ctx.gpa);
     defer ctx.arenas.give(req_arena, ctx.config.request_memory_retain);
 
+    const site = siteOf(ctx);
     var read_buf: [4096]u8 = undefined;
     var write_buf: [4096]u8 = undefined;
 
@@ -475,22 +497,7 @@ fn handleConnection(ctx: ConnCtx) error{Canceled}!void {
                     std.log.err("{s} {s}: dropped header {s} ({s})", .{ @tagName(request.head.method), path, h.name, @errorName(err) });
                     continue;
                 };
-                // A header may come on several lines (two Cookie lines, an
-                // X-Forwarded-For per proxy): they are one list, joined in
-                // the order received. Names are the same in any letter case.
-                var it = headers_map.iterator();
-                const earlier = while (it.next()) |entry| {
-                    if (std.ascii.eqlIgnoreCase(entry.key_ptr.*, name)) break entry.value_ptr;
-                } else null;
-                if (earlier) |held| {
-                    const separator = if (std.ascii.eqlIgnoreCase(name, "cookie")) "; " else ", ";
-                    held.* = std.mem.concat(arena, u8, &.{ held.*, separator, value }) catch |err| {
-                        std.log.err("{s} {s}: dropped header {s} ({s})", .{ @tagName(request.head.method), path, h.name, @errorName(err) });
-                        continue;
-                    };
-                    continue;
-                }
-                headers_map.put(arena, name, value) catch |err| {
+                addHeader(&headers_map, arena, name, value) catch |err| {
                     std.log.err("{s} {s}: dropped header {s} ({s})", .{ @tagName(request.head.method), path, h.name, @errorName(err) });
                 };
             }
@@ -588,250 +595,314 @@ fn handleConnection(ctx: ConnCtx) error{Canceled}!void {
             break;
         }
 
-        // A file answers a GET or a HEAD; any other method is for the routes.
-        if (request.head.method == .GET or request.head.method == .HEAD) {
-            const static_hit = static_mod.serve(ctx.io, arena, ctx.static_config, path, .{
-                .query = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[q + 1 ..] else null,
-                .if_none_match = headerIgnoreCase(headers_map, "If-None-Match"),
-                .accept_gzip = static_mod.acceptsGzip(headerIgnoreCase(headers_map, "Accept-Encoding") orelse ""),
-            }) catch |err| blk: {
-                if (err == error.StaticFileTooLarge) {
-                    std.log.warn("rid={s} {s} {s}: the file is over static_max_file_bytes ({d}) and was not served; raise the limit in spider.config.zig, or serve it from somewhere else", .{ request_id, method_name, path, ctx.static_config.max_file_bytes });
-                } else {
-                    std.log.err("rid={s} {s} {s}: static file error {s}", .{ request_id, method_name, path, @errorName(err) });
-                }
-                break :blk null;
-            };
-            if (static_hit) |static_response| {
-                // content-type + ETag, Cache-Control, Vary, Content-Encoding.
-                var extra_hdrs_buf: [6]std.http.Header = undefined;
-                extra_hdrs_buf[0] = .{ .name = "content-type", .value = static_response.content_type };
-                var n_hdrs: usize = 1;
-                for (static_response.headers) |h| {
-                    if (n_hdrs == extra_hdrs_buf.len) break;
-                    extra_hdrs_buf[n_hdrs] = .{ .name = h[0], .value = h[1] };
-                    n_hdrs += 1;
-                }
-                request.respond(static_response.body orelse "", .{
-                    .status = static_response.status,
-                    .extra_headers = extra_hdrs_buf[0..n_hdrs],
-                }) catch |err| {
-                    logRespondError(err, request_id, method_name, path);
-                    break;
-                };
-                if (!request.head.keep_alive) break;
-                continue;
-            }
-        }
-
-        // `spider dev`: the reload script and its socket, before routing so
-        // no middleware (auth, https redirect) gets in the way.
-        if (dev_reload.compiled_in and (ctx.config.dev_reload orelse false) and request.head.method == .GET) {
-            if (std.mem.eql(u8, path, dev_reload.script_path)) {
-                request.respond(dev_reload.script, .{
-                    .extra_headers = &.{
-                        .{ .name = "content-type", .value = "text/javascript; charset=utf-8" },
-                        .{ .name = "cache-control", .value = "no-store" },
-                    },
-                }) catch |err| {
-                    logRespondError(err, request_id, method_name, path);
-                    break;
-                };
-                if (!request.head.keep_alive) break;
-                continue;
-            }
-            if (std.mem.eql(u8, path, dev_reload.socket_path)) {
-                if (dev_reload.serveSocket(ctx.io, ctx.stream, arena, &headers_map)) break;
-                request.respond("WebSocket only", .{
-                    .status = .bad_request,
-                    .extra_headers = &.{.{ .name = "content-type", .value = "text/plain" }},
-                }) catch |err| {
-                    logRespondError(err, request_id, method_name, path);
-                    break;
-                };
-                if (!request.head.keep_alive) break;
-                continue;
-            }
-        }
-
-        if (!origin_mod.allowed(ctx.config.origin_check, .{
-            .method = request.head.method,
+        var incoming: Incoming = .{
+            .request = request,
+            .target = target,
             .path = path,
-            .host = headerIgnoreCase(headers_map, "Host"),
-            .origin = headerIgnoreCase(headers_map, "Origin"),
-            .sec_fetch_site = headerIgnoreCase(headers_map, "Sec-Fetch-Site"),
-            .upgrade = headerIgnoreCase(headers_map, "Upgrade"),
-        })) {
-            std.log.warn("rid={s} {s} {s}: cross-site request refused (origin={s}, sec-fetch-site={s})", .{ request_id, method_name, path, headerIgnoreCase(headers_map, "Origin") orelse "-", headerIgnoreCase(headers_map, "Sec-Fetch-Site") orelse "-" });
-            request.respond("Cross-site request refused", .{
-                .status = .forbidden,
-                .extra_headers = &.{ .{ .name = "content-type", .value = "text/plain" }, .{ .name = "X-Request-Id", .value = request_id } },
-            }) catch |err| {
-                logRespondError(err, request_id, method_name, path);
-                break;
-            };
-            if (!request.head.keep_alive) break;
-            continue;
-        }
-
-        const views_cfg: ?ViewsConfig = if (ctx.config.views_dir) |vd| ViewsConfig{
-            .views_dir = vd,
-            .layout = ctx.config.layout,
-            .strict = ctx.config.templates_strict orelse if (@import("builtin").mode == .debug) .warn else .off,
-            .default_layout = ctx.config.default_layout,
-            .compiled = ctx.config.compiled_templates,
-            .io = ctx.io,
-            .arena = arena,
-            .mode = .runtime,
-            .index = ctx.views_index,
-        } else null;
-
-        // Only fails on OOM; that used to read as "no route" and answer 404.
-        // HEAD with no route of its own is answered by the GET route: same
-        // status and headers, and std.http leaves the body out for HEAD.
-        const match = routeFor(ctx.router, request.head.method, path, arena) catch |err| {
-            std.log.err("rid={s} {s} {s}: route lookup failed: {s}", .{ request_id, method_name, path, @errorName(err) });
-            request.respond("Internal Server Error", .{
-                .status = .internal_server_error,
-                .extra_headers = &.{ .{ .name = "content-type", .value = "text/plain" }, .{ .name = "X-Request-Id", .value = request_id } },
-                .keep_alive = false,
-            }) catch |werr| logRespondError(werr, request_id, method_name, path);
-            break;
+            .headers = headers_map,
+            .body = body,
+            .request_id = request_id,
+            .stream = ctx.stream,
+            .watch = &watch,
         };
-        const response = if (match) |m| blk: {
-            // Two WebSocket routes may share a handler: the path tells
-            // their hubs apart.
-            var matched_hub: ?*Hub = null;
-            for (ctx.ws_route_hubs) |rh| {
-                if (rh.handler == m.handler and wsPathMatches(rh.path, path)) {
-                    matched_hub = rh.hub;
+        switch (answer(site, arena, &incoming)) {
+            .taken => break,
+            .respond => |reply| {
+                request.respond(reply.body, .{
+                    .status = reply.status,
+                    .extra_headers = reply.headers,
+                    .keep_alive = !reply.close,
+                }) catch |err| {
+                    logRespondError(err, request_id, method_name, path);
                     break;
-                }
-            }
-            var ctx_req = Ctx{
-                .request = request,
-                .arena = arena,
-                .params = m.params,
-                .body = body,
-                ._db = ctx._db,
-                ._views = views_cfg,
-                ._io = ctx.io,
-                ._stream = ctx.stream,
-                ._headers = headers_map,
-                ._decorations = ctx.decorations,
-                ._ws_hub = matched_hub,
-                ._ws_route_hubs = ctx.ws_route_hubs,
-                ._sse_hub = ctx.sse_hub,
-                ._request_id = request_id,
-                ._watch = &watch,
-                ._stream_write_timeout_ms = ctx.config.stream_write_timeout_ms,
-                ._trusted_proxies = ctx.config.trusted_proxies,
-                ._sse_allowed_origins = ctx.config.sse_allowed_origins,
-                ._dev_reload = dev_reload.compiled_in and (ctx.config.dev_reload orelse false),
-                ._route = m.meta,
-            };
-
-            const chain = collectMiddlewares(arena, ctx.global_middlewares, ctx.path_middlewares, path, m.middlewares) catch |err|
-                break :blk respondToError(ctx.error_handler, &ctx_req, err);
-
-            break :blk runChain(&ctx_req, chain, m.handler) catch |err|
-                respondToError(ctx.error_handler, &ctx_req, err);
-        } else blk: {
-            var ctx_req = Ctx{
-                .request = request,
-                .arena = arena,
-                .params = .{},
-                .body = body,
-                ._db = ctx._db,
-                ._views = views_cfg,
-                ._io = ctx.io,
-                ._stream = ctx.stream,
-                ._headers = headers_map,
-                ._decorations = ctx.decorations,
-                ._ws_hub = null,
-                ._no_route = true,
-                ._sse_hub = ctx.sse_hub,
-                ._request_id = request_id,
-                ._watch = &watch,
-                ._trusted_proxies = ctx.config.trusted_proxies,
-                ._sse_allowed_origins = ctx.config.sse_allowed_origins,
-                ._dev_reload = dev_reload.compiled_in and (ctx.config.dev_reload orelse false),
-            };
-            const chain = collectMiddlewares(arena, ctx.global_middlewares, ctx.path_middlewares, path, &.{}) catch |err|
-                break :blk respondToError(ctx.error_handler, &ctx_req, err);
-            // The path has routes, but not for this method: 405 with the
-            // methods it has (RFC 9110 asks for Allow).
-            ctx_req._allow = allowedMethods(ctx.router, path, arena) catch null;
-            if (ctx_req._allow != null) {
-                const notAllowedHandler: Handler = struct {
-                    fn h(c: *Ctx) anyerror!Response {
-                        const hdrs = try c.arena.alloc([2][]const u8, 1);
-                        hdrs[0] = .{ "Allow", c._allow.? };
-                        return .{ .status = .method_not_allowed, .body = "Method Not Allowed", .content_type = "text/plain", .headers = hdrs };
-                    }
-                }.h;
-                break :blk runChain(&ctx_req, chain, notAllowedHandler) catch |err|
-                    respondToError(ctx.error_handler, &ctx_req, err);
-            }
-            // No route: error.NotFound through the same path as any handler
-            // error, so an app's onError renders its own 404 (it used to be a
-            // fixed text response that bypassed onError).
-            const notFoundHandler: Handler = struct {
-                fn h(_: *Ctx) anyerror!Response {
-                    return error.NotFound;
-                }
-            }.h;
-            break :blk runChain(&ctx_req, chain, notFoundHandler) catch |err|
-                respondToError(ctx.error_handler, &ctx_req, err);
-        };
-
-        if (response.raw) {
-            // The handler wrote a stream to this connection itself (SSE,
-            // WebSocket) and has returned: the stream is over. It had no
-            // length, so closing the connection is what tells the client;
-            // no further HTTP request can be read from it.
-            break;
+                };
+                if (reply.close or !request.head.keep_alive) break;
+            },
         }
-
-        const extra_headers = arena.alloc(std.http.Header, 2 + response.headers.len + response.cookies.len) catch |err| {
-            std.log.err("rid={s} {s} {s}: no memory for the response headers: {s}", .{ request_id, method_name, path, @errorName(err) });
-            break;
-        };
-        extra_headers[0] = .{ .name = "content-type", .value = response.content_type };
-        extra_headers[1] = .{ .name = "X-Request-Id", .value = request_id };
-        for (response.headers, 2..) |h, i| extra_headers[i] = .{ .name = h[0], .value = h[1] };
-        for (response.cookies, 2 + response.headers.len..) |c, i| extra_headers[i] = .{ .name = "Set-Cookie", .value = c[1] };
-
-        // std.http.Server asserts that no header name or value holds a line
-        // break: one built from client data would stop the whole process
-        // (ReleaseSafe) or split the header (ReleaseFast/Small). Such a
-        // response is refused here: a 500, logged, and the connection closed.
-        if (unsafeHeader(extra_headers)) |bad| {
-            const log = if (builtin.is_test) std.log.warn else std.log.err;
-            log("rid={s} {s} {s}: header \"{s}\" has a line break or another control character; answering 500 instead", .{ request_id, method_name, path, bad });
-            request.respond("internal server error", .{
-                .status = .internal_server_error,
-                .extra_headers = &.{ .{ .name = "content-type", .value = "text/plain" }, .{ .name = "X-Request-Id", .value = request_id } },
-                .keep_alive = false,
-            }) catch |err| logRespondError(err, request_id, method_name, path);
-            break;
-        }
-
-        var final_body = response.body orelse "";
-        if (dev_reload.compiled_in and (ctx.config.dev_reload orelse false) and dev_reload.isHtml(response.content_type)) {
-            final_body = dev_reload.inject(arena, final_body);
-        }
-
-        request.respond(final_body, .{
-            .status = response.status,
-            .extra_headers = extra_headers,
-        }) catch |err| {
-            logRespondError(err, request_id, method_name, path);
-            break;
-        };
-
-        if (!request.head.keep_alive) break;
     }
+}
+
+// What serves the routes, whatever server reads the requests: one per
+// connection (the std server) or per server (Dragonfly).
+// internal: built by the servers in this folder.
+pub const Site = struct {
+    io: Io,
+    gpa: std.mem.Allocator,
+    router: *Router,
+    static_config: StaticConfig,
+    views_index: ?*const views_mod.ViewsIndex,
+    config: Config,
+    error_handler: ?ErrorHandler,
+    _db: ?*const Database,
+    decorations: ?*const anyopaque,
+    ws_route_hubs: []const WsRouteHub,
+    sse_hub: ?*Hub,
+    global_middlewares: []const MiddlewareFn,
+    path_middlewares: []const PathMiddlewareEntry,
+};
+
+// The site of a worker or a connection, which name the same fields.
+// internal: shared by the servers in this folder.
+pub fn siteOf(ctx: anytype) Site {
+    return .{
+        .io = ctx.io,
+        .gpa = ctx.gpa,
+        .router = ctx.router,
+        .static_config = ctx.static_config,
+        .views_index = ctx.views_index,
+        .config = ctx.config,
+        .error_handler = ctx.error_handler,
+        ._db = ctx._db,
+        .decorations = ctx.decorations,
+        .ws_route_hubs = ctx.ws_route_hubs,
+        .sse_hub = ctx.sse_hub,
+        .global_middlewares = ctx.global_middlewares,
+        .path_middlewares = ctx.path_middlewares,
+    };
+}
+
+// A request whose head and body were read, as `answer` takes it.
+// internal: filled by the servers in this folder.
+pub const Incoming = struct {
+    /// The head for `Ctx.request` (method and target).
+    request: std.http.Server.Request,
+    target: []const u8,
+    path: []const u8,
+    headers: std.StringHashMapUnmanaged([]const u8),
+    body: ?[]const u8,
+    request_id: []const u8,
+    /// The connection's socket. With `take_over` set it is lent only when
+    /// a handler takes it (`Ctx.rawStream`); until then only its address
+    /// may be read.
+    stream: Io.net.Stream,
+    watch: ?*Watchdog.Entry,
+    take_over: ?ctx_mod.TakeOver = null,
+
+    fn rawStream(incoming: *Incoming) !Io.net.Stream {
+        if (incoming.take_over) |take_over| {
+            incoming.stream = try take_over.take(take_over.context);
+            incoming.take_over = null;
+        }
+        return incoming.stream;
+    }
+};
+
+// How a request is answered.
+// internal: written by the servers in this folder.
+pub const Reply = union(enum) {
+    /// A response to write; `close` when the connection closes after it.
+    respond: struct {
+        status: std.http.Status,
+        body: []const u8,
+        headers: []const std.http.Header,
+        close: bool = false,
+    },
+    /// A handler spoke on the connection itself (SSE, WebSocket) and
+    /// returned: nothing is written, and the connection closes.
+    taken,
+};
+
+// Answers a request that was read: static files, the dev reload, the
+// origin check, then the route and its middleware chain.
+// internal: the request lifecycle both servers share.
+pub fn answer(site: Site, arena: std.mem.Allocator, in: *Incoming) Reply {
+    const method = in.request.head.method;
+    const method_name = @tagName(method);
+    const path = in.path;
+    const request_id = in.request_id;
+
+    // A file answers a GET or a HEAD; any other method is for the routes.
+    if (method == .GET or method == .HEAD) {
+        if (staticReply(site, arena, in)) |reply| return reply;
+    }
+
+    // `spider dev`: the reload script and its socket, before routing so
+    // no middleware (auth, https redirect) gets in the way.
+    if (dev_reload.compiled_in and (site.config.dev_reload orelse false) and method == .GET) {
+        if (std.mem.eql(u8, path, dev_reload.script_path)) {
+            return .{ .respond = .{ .status = .ok, .body = dev_reload.script, .headers = &.{
+                .{ .name = "content-type", .value = "text/javascript; charset=utf-8" },
+                .{ .name = "cache-control", .value = "no-store" },
+            } } };
+        }
+        if (std.mem.eql(u8, path, dev_reload.socket_path)) {
+            if (websocket.wantsUpgrade(&in.headers)) {
+                const stream = in.rawStream() catch return .taken;
+                _ = dev_reload.serveSocket(site.io, stream, arena, &in.headers);
+                return .taken;
+            }
+            return .{ .respond = .{ .status = .bad_request, .body = "WebSocket only", .headers = &.{.{ .name = "content-type", .value = "text/plain" }} } };
+        }
+    }
+
+    if (!origin_mod.allowed(site.config.origin_check, .{
+        .method = method,
+        .path = path,
+        .host = headerIgnoreCase(in.headers, "Host"),
+        .origin = headerIgnoreCase(in.headers, "Origin"),
+        .sec_fetch_site = headerIgnoreCase(in.headers, "Sec-Fetch-Site"),
+        .upgrade = headerIgnoreCase(in.headers, "Upgrade"),
+    })) {
+        std.log.warn("rid={s} {s} {s}: cross-site request refused (origin={s}, sec-fetch-site={s})", .{ request_id, method_name, path, headerIgnoreCase(in.headers, "Origin") orelse "-", headerIgnoreCase(in.headers, "Sec-Fetch-Site") orelse "-" });
+        return plainReply(arena, .forbidden, "Cross-site request refused", request_id, false);
+    }
+
+    const response = routeResponse(site, arena, in) catch |err| {
+        // Only fails on OOM; that used to read as "no route" and answer 404.
+        std.log.err("rid={s} {s} {s}: route lookup failed: {s}", .{ request_id, method_name, path, @errorName(err) });
+        return plainReply(arena, .internal_server_error, "Internal Server Error", request_id, true);
+    };
+
+    if (response.raw) {
+        // The handler wrote a stream to this connection itself (SSE,
+        // WebSocket) and has returned: the stream is over. It had no
+        // length, so closing the connection is what tells the client;
+        // no further HTTP request can be read from it.
+        return .taken;
+    }
+
+    const extra_headers = arena.alloc(std.http.Header, 2 + response.headers.len + response.cookies.len) catch |err| {
+        std.log.err("rid={s} {s} {s}: no memory for the response headers: {s}", .{ request_id, method_name, path, @errorName(err) });
+        return plainReply(arena, .internal_server_error, "Internal Server Error", request_id, true);
+    };
+    extra_headers[0] = .{ .name = "content-type", .value = response.content_type };
+    extra_headers[1] = .{ .name = "X-Request-Id", .value = request_id };
+    for (response.headers, 2..) |h, i| extra_headers[i] = .{ .name = h[0], .value = h[1] };
+    for (response.cookies, 2 + response.headers.len..) |c, i| extra_headers[i] = .{ .name = "Set-Cookie", .value = c[1] };
+
+    // std.http.Server asserts that no header name or value holds a line
+    // break: one built from client data would stop the whole process
+    // (ReleaseSafe) or split the header (ReleaseFast/Small). Such a
+    // response is refused here: a 500, logged, and the connection closed.
+    if (unsafeHeader(extra_headers)) |bad| {
+        const log = if (builtin.is_test) std.log.warn else std.log.err;
+        log("rid={s} {s} {s}: header \"{s}\" has a line break or another control character; answering 500 instead", .{ request_id, method_name, path, bad });
+        return plainReply(arena, .internal_server_error, "internal server error", request_id, true);
+    }
+
+    var final_body = response.body orelse "";
+    if (dev_reload.compiled_in and (site.config.dev_reload orelse false) and dev_reload.isHtml(response.content_type)) {
+        final_body = dev_reload.inject(arena, final_body);
+    }
+    return .{ .respond = .{ .status = response.status, .body = final_body, .headers = extra_headers } };
+}
+
+/// A static file for a GET or a HEAD, when one matches the path.
+fn staticReply(site: Site, arena: std.mem.Allocator, in: *Incoming) ?Reply {
+    const method_name = @tagName(in.request.head.method);
+    const static_response = static_mod.serve(site.io, arena, site.static_config, in.path, .{
+        .query = if (std.mem.indexOfScalar(u8, in.target, '?')) |q| in.target[q + 1 ..] else null,
+        .if_none_match = headerIgnoreCase(in.headers, "If-None-Match"),
+        .accept_gzip = static_mod.acceptsGzip(headerIgnoreCase(in.headers, "Accept-Encoding") orelse ""),
+    }) catch |err| {
+        if (err == error.StaticFileTooLarge) {
+            std.log.warn("rid={s} {s} {s}: the file is over static_max_file_bytes ({d}) and was not served; raise the limit in spider.config.zig, or serve it from somewhere else", .{ in.request_id, method_name, in.path, site.static_config.max_file_bytes });
+        } else {
+            std.log.err("rid={s} {s} {s}: static file error {s}", .{ in.request_id, method_name, in.path, @errorName(err) });
+        }
+        return null;
+    } orelse return null;
+    // content-type + ETag, Cache-Control, Vary, Content-Encoding.
+    const headers = arena.alloc(std.http.Header, 1 + static_response.headers.len) catch return null;
+    headers[0] = .{ .name = "content-type", .value = static_response.content_type };
+    for (static_response.headers, headers[1..]) |h, *to| to.* = .{ .name = h[0], .value = h[1] };
+    return .{ .respond = .{ .status = static_response.status, .body = static_response.body orelse "", .headers = headers } };
+}
+
+/// A text answer of Spider's own, with the request's id.
+fn plainReply(arena: std.mem.Allocator, status: std.http.Status, body: []const u8, request_id: []const u8, close: bool) Reply {
+    const headers = arena.alloc(std.http.Header, 2) catch return .{ .respond = .{ .status = status, .body = body, .headers = &.{}, .close = true } };
+    headers[0] = .{ .name = "content-type", .value = "text/plain" };
+    headers[1] = .{ .name = "X-Request-Id", .value = request_id };
+    return .{ .respond = .{ .status = status, .body = body, .headers = headers, .close = close } };
+}
+
+/// The route's response through its middleware chain: 405 when the path
+/// has routes but not for this method, error.NotFound when it has none.
+/// Fails only when the route lookup has no memory.
+fn routeResponse(site: Site, arena: std.mem.Allocator, in: *Incoming) !Response {
+    const path = in.path;
+    const views_cfg: ?ViewsConfig = if (site.config.views_dir) |vd| ViewsConfig{
+        .views_dir = vd,
+        .layout = site.config.layout,
+        .strict = site.config.templates_strict orelse if (@import("builtin").mode == .debug) .warn else .off,
+        .default_layout = site.config.default_layout,
+        .compiled = site.config.compiled_templates,
+        .io = site.io,
+        .arena = arena,
+        .mode = .runtime,
+        .index = site.views_index,
+    } else null;
+
+    // HEAD with no route of its own is answered by the GET route: same
+    // status and headers, and the server leaves the body out for HEAD.
+    const match = try routeFor(site.router, in.request.head.method, path, arena);
+    var ctx_req = Ctx{
+        .request = in.request,
+        .arena = arena,
+        .params = if (match) |m| m.params else .{},
+        .body = in.body,
+        ._db = site._db,
+        ._views = views_cfg,
+        ._io = site.io,
+        ._stream = in.stream,
+        ._take_over = in.take_over,
+        ._headers = in.headers,
+        ._decorations = site.decorations,
+        ._ws_hub = null,
+        ._no_route = match == null,
+        ._ws_route_hubs = site.ws_route_hubs,
+        ._sse_hub = site.sse_hub,
+        ._request_id = in.request_id,
+        ._watch = in.watch,
+        ._stream_write_timeout_ms = site.config.stream_write_timeout_ms,
+        ._trusted_proxies = site.config.trusted_proxies,
+        ._sse_allowed_origins = site.config.sse_allowed_origins,
+        ._dev_reload = dev_reload.compiled_in and (site.config.dev_reload orelse false),
+    };
+
+    if (match) |m| {
+        // Two WebSocket routes may share a handler: the path tells
+        // their hubs apart.
+        for (site.ws_route_hubs) |rh| {
+            if (rh.handler == m.handler and wsPathMatches(rh.path, path)) {
+                ctx_req._ws_hub = rh.hub;
+                break;
+            }
+        }
+        ctx_req._route = m.meta;
+        const chain = collectMiddlewares(arena, site.global_middlewares, site.path_middlewares, path, m.middlewares) catch |err|
+            return respondToError(site.error_handler, &ctx_req, err);
+        return runChain(&ctx_req, chain, m.handler) catch |err|
+            respondToError(site.error_handler, &ctx_req, err);
+    }
+
+    const chain = collectMiddlewares(arena, site.global_middlewares, site.path_middlewares, path, &.{}) catch |err|
+        return respondToError(site.error_handler, &ctx_req, err);
+    // The path has routes, but not for this method: 405 with the
+    // methods it has (RFC 9110 asks for Allow).
+    ctx_req._allow = allowedMethods(site.router, path, arena) catch null;
+    if (ctx_req._allow != null) {
+        const notAllowedHandler: Handler = struct {
+            fn h(c: *Ctx) anyerror!Response {
+                const hdrs = try c.arena.alloc([2][]const u8, 1);
+                hdrs[0] = .{ "Allow", c._allow.? };
+                return .{ .status = .method_not_allowed, .body = "Method Not Allowed", .content_type = "text/plain", .headers = hdrs };
+            }
+        }.h;
+        return runChain(&ctx_req, chain, notAllowedHandler) catch |err|
+            respondToError(site.error_handler, &ctx_req, err);
+    }
+    // No route: error.NotFound through the same path as any handler
+    // error, so an app's onError renders its own 404 (it used to be a
+    // fixed text response that bypassed onError).
+    const notFoundHandler: Handler = struct {
+        fn h(_: *Ctx) anyerror!Response {
+            return error.NotFound;
+        }
+    }.h;
+    return runChain(&ctx_req, chain, notFoundHandler) catch |err|
+        respondToError(site.error_handler, &ctx_req, err);
 }
 
 /// The argument of `Server.listen`. `.{}` takes both from the app's config.
@@ -979,8 +1050,12 @@ fn buildWsWrapper(comptime handler: fn (*Ws) anyerror!void) Handler {
         pub fn call(ctx: *Ctx) anyerror!Response {
             const hub = ctx._ws_hub orelse return ctx.text("", .{});
             // In the arena, not on the stack: it holds a 64 KB read buffer.
+            // Not a WebSocket request: answered as any other, the socket
+            // not taken.
+            if (!websocket.wantsUpgrade(&ctx._headers)) return ctx.text("", .{});
+            const raw = try ctx.rawStream();
             const ws_server = try ctx.arena.create(websocket.Server);
-            ws_server.initIn(ctx._stream, ctx._io, ctx.arena);
+            ws_server.initIn(raw, ctx._io, ctx.arena);
             if (!try ws_server.handshake(ctx.arena, &ctx._headers)) {
                 return ctx.text("", .{});
             }
@@ -988,7 +1063,7 @@ fn buildWsWrapper(comptime handler: fn (*Ws) anyerror!void) Handler {
             var rand_buf: [8]u8 = undefined;
             std.Io.random(ctx._io, &rand_buf);
             const conn_id = std.mem.readInt(u64, &rand_buf, .little);
-            try hub.add(.{ .id = conn_id, .stream = ctx._stream, .watch = ctx._watch });
+            try hub.add(.{ .id = conn_id, .stream = raw, .watch = ctx._watch });
             defer hub.remove(conn_id);
 
             var ws = Ws{
@@ -2444,7 +2519,9 @@ pub fn Server(comptime T: type) type {
             assets_mod.configure(io, self.static_config.dir, self.static_config.prefix);
 
             var listener = try openListener(io, options, host, port);
-            defer listener.deinit(io);
+            // Dragonfly takes the listener and closes it itself.
+            var listener_ours = true;
+            defer if (listener_ours) listener.deinit(io);
             defer removeSocketFile(io, options);
             logListening(options, host, port, "");
 
@@ -2485,6 +2562,14 @@ pub fn Server(comptime T: type) type {
                 .arenas = &arenas,
             };
 
+            if (comptime build_options.server == .dragonfly) {
+                // Dragonfly cancels; in a test binary the runner's Io would
+                // otherwise put back the default action of its signal.
+                cancel_signal.keepAfterTestRunner();
+                listener_ours = false;
+                return dragonfly_server.run(siteOf(worker_ctx), worker_ctx.watchdog, listener);
+            }
+
             for (threads) |*t| {
                 t.* = std.Thread.spawn(.{}, workerLoop, .{worker_ctx}) catch |err| {
                     std.log.err("failed to spawn worker thread: {s}", .{@errorName(err)});
@@ -2524,7 +2609,9 @@ pub fn Server(comptime T: type) type {
             assets_mod.configure(io, self.static_config.dir, self.static_config.prefix);
 
             var listener = try openListener(io, options, host, port);
-            defer listener.deinit(io);
+            // Dragonfly takes the listener and closes it itself.
+            var listener_ours = true;
+            defer if (listener_ours) listener.deinit(io);
             defer removeSocketFile(io, options);
             logListening(options, host, port, " (io_backend=zio)");
 
@@ -2561,6 +2648,13 @@ pub fn Server(comptime T: type) type {
                 .arenas = &arenas,
             };
 
+            if (comptime build_options.server == .dragonfly) {
+                // Dragonfly cancels; in a test binary the runner's Io would
+                // otherwise put back the default action of its signal.
+                cancel_signal.keepAfterTestRunner();
+                listener_ours = false;
+                return dragonfly_server.run(siteOf(worker_ctx), worker_ctx.watchdog, listener);
+            }
             workerLoop(worker_ctx);
         }
     };
