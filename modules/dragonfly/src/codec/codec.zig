@@ -1,3 +1,12 @@
 //! Internal: Bytes to messages and messages to bytes, for each HTTP version. No I/O, no clock, no runtime: it can be tested and fuzzed without a network.
 //!
 //! May import: nothing. The rule is enforced by build.zig.
+
+/// HTTP/1.1 (RFC 9112).
+pub const h1 = struct {
+    pub const head = @import("h1/head.zig");
+};
+
+test {
+    _ = @import("h1/head_test.zig");
+}
