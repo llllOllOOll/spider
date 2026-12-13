@@ -77,6 +77,12 @@ pub const Tcp = struct {
         tcp.stream.shutdown(io, .send) catch {};
     }
 
+    /// Ends the reading side: a read waiting on it, from any task, returns
+    /// the end of the stream. How Shutdown wakes a connection.
+    pub fn shutdownReceive(tcp: Tcp, io: std.Io) void {
+        tcp.stream.shutdown(io, .recv) catch {};
+    }
+
     pub fn close(tcp: Tcp, io: std.Io) void {
         tcp.stream.close(io);
     }

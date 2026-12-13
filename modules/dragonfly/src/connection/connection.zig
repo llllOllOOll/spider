@@ -6,3 +6,6 @@ const h1 = @import("h1.zig");
 pub const H1 = h1.H1;
 pub const Buffers = h1.Buffers;
 pub const Options = h1.Options;
+pub const Shutdown = h1.Shutdown;
+pub const buffersBytes = h1.buffersBytes;
+pub const carveBuffers = h1.carveBuffers;

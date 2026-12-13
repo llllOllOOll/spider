@@ -12,11 +12,14 @@ const Part = struct {
     /// Whether src/<name>/io_test.zig holds tests over real sockets, run
     /// on the zio runtime (src/test_io) in a module of their own.
     io_tests: bool = false,
+    /// Parts the I/O tests import besides the part's own (an application
+    /// to serve).
+    test_imports: []const []const u8 = &.{},
 };
 
 /// The dependency rules. Keep in step with docs/architecture.md.
 pub const parts = [_]Part{
-    .{ .name = "server", .imports = &.{ "worker", "limits", "memory", "events", "runtime" } },
+    .{ .name = "server", .imports = &.{ "worker", "limits", "memory", "events", "runtime" }, .io_tests = true, .test_imports = &.{"handler"} },
     .{ .name = "worker", .imports = &.{ "connection", "transport", "limits", "memory", "events", "runtime" } },
     .{ .name = "connection", .imports = &.{ "stream", "handler", "codec", "transport", "limits", "memory", "events", "runtime" }, .io_tests = true },
     .{ .name = "stream", .imports = &.{ "handler", "limits", "memory", "events" } },
@@ -91,6 +94,7 @@ fn addIoTests(
             .optimize = optimize,
         });
         for (part.imports) |name| module.addImport(name, modules[indexOf(name)]);
+        for (part.test_imports) |name| module.addImport(name, modules[indexOf(name)]);
         module.addImport("test_io", test_io);
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
     }

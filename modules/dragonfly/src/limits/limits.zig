@@ -22,6 +22,14 @@ pub const Limits = struct {
     request_memory_retain_bytes: usize = 64 * 1024,
     /// Connections open at once, all Workers together.
     connections: u32 = 10_000,
+    /// A connection's read buffer: a head and the body bytes read after
+    /// it. Larger than `head_bytes`.
+    read_buffer_bytes: usize = 32 * 1024,
+    /// A connection's write buffer: one response head.
+    write_buffer_bytes: usize = 8 * 1024,
+    /// The server's memory ceiling: connection buffers and the request
+    /// memory they keep. A connection that would pass it is refused.
+    memory_bytes: u64 = 512 * 1024 * 1024,
 };
 
 /// Deadlines, in milliseconds.
@@ -47,6 +55,9 @@ pub const Deadlines = struct {
     /// The oldest a connection may get: the response after it says
     /// Connection: close. Null for no age.
     connection_age_ms: ?i64 = null,
+    /// How long Shutdown lets the requests in flight finish before it
+    /// cancels them.
+    drain_ms: i64 = 30_000,
 };
 
 const config = @import("config.zig");

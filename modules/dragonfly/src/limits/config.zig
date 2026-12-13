@@ -29,6 +29,8 @@ pub fn problem(given: Config, buffer: []u8) ?[]const u8 {
 /// A request line needs a method, a target and a version, and the head an
 /// empty line: 256 bytes is the least that serves anything.
 const min_head_bytes = 256;
+/// A status line, a Content-Length and a few fields.
+const min_write_buffer_bytes = 512;
 /// Sixteen hexadecimal digits and CRLF.
 const min_chunk_line_bytes = 18;
 
@@ -46,6 +48,15 @@ fn limitsProblem(given: limits.Limits, buffer: []u8) ?[]const u8 {
     }
     if (given.requests_per_connection == 0) return "limits.requests_per_connection must be at least 1";
     if (given.connections == 0) return "limits.connections must be at least 1";
+    if (given.read_buffer_bytes <= given.head_bytes) {
+        return say(buffer, "limits.read_buffer_bytes ({d}) must be larger than limits.head_bytes ({d})", .{ given.read_buffer_bytes, given.head_bytes });
+    }
+    if (given.write_buffer_bytes < min_write_buffer_bytes) {
+        return say(buffer, "limits.write_buffer_bytes is {d}; a response head needs at least {d}", .{ given.write_buffer_bytes, min_write_buffer_bytes });
+    }
+    if (given.memory_bytes < given.read_buffer_bytes + given.write_buffer_bytes + given.request_memory_retain_bytes) {
+        return say(buffer, "limits.memory_bytes ({d}) does not hold one connection's buffers and kept request memory", .{given.memory_bytes});
+    }
     return null;
 }
 
@@ -56,6 +67,7 @@ fn deadlinesProblem(given: limits.Deadlines) ?[]const u8 {
     if (given.write_ms <= 0) return "deadlines.write_ms must be positive";
     if (given.cancel_grace_ms <= 0) return "deadlines.cancel_grace_ms must be positive";
     if (given.linger_ms < 0) return "deadlines.linger_ms must not be negative";
+    if (given.drain_ms <= 0) return "deadlines.drain_ms must be positive";
     if ((given.request_ms orelse 1) <= 0) return "deadlines.request_ms must be positive, or null for none";
     if ((given.connection_age_ms orelse 1) <= 0) return "deadlines.connection_age_ms must be positive, or null for none";
     if (given.body_min_bytes_per_second > 0 and given.body_rate_grace_ms <= 0) {

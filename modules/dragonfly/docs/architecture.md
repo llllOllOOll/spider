@@ -20,7 +20,7 @@ Each part is a folder under `src/` and a Zig module of its own.
 |---|---|
 | `api` | The public API: re-exports `handler` and `server`. |
 | `server` | The process: one configuration, validated before any socket opens and frozen after, the Workers, Shutdown. |
-| `worker` | One per core: accepts connections and owns each one for its whole life; refuses a connection before its memory budget would run out. |
+| `worker` | Accepts connections and owns each one for its whole life (memory, task, socket); refuses a connection at accept when it would pass the connection or memory ceiling. One Worker for now; one per core later. |
 | `connection` | The loop of one connection, one implementation per HTTP version behind one surface. |
 | `stream` | One request and its response: an explicit state machine (input half, output half, ended with a cause), the body read on demand, writes with backpressure, Cancel. |
 | `transport` | Bytes and deadlines: read, write, close; every wait takes a deadline. Knows nothing of HTTP. |
@@ -85,6 +85,24 @@ that uses Dragonfly gets the std only.
   task through `std.Io` (`error.Canceled`) and can be polled.
 - The server frames the response (Content-Length or chunked) and owns
   the hop-by-hop headers.
+
+## Shutdown
+
+`Server.shutdown()`, from any task:
+
+1. Accepting stops and the listening socket closes.
+2. Every response from then on says `Connection: close`; a connection
+   waiting for its next request, or for the peer to close after its last
+   response, ends at once (its reading side is shut down).
+3. The requests in flight have `deadlines.drain_ms` to finish. Those left
+   are then canceled (the handler's waits end with `error.Canceled`) and
+   every connection's waits end.
+4. A second call skips to step 3 at once.
+
+The server waits for every handler to return, even a stuck one: a
+handler's memory is its own until it returns. A connection never closes
+its own socket; the Worker does, after unlisting it, so Shutdown never
+touches a closed descriptor.
 
 ## Rules the tests prove
 

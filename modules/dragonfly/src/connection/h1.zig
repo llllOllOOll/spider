@@ -11,6 +11,10 @@
 //! peer still sends for a short while, so the last response is not lost
 //! to a reset.
 //!
+//! The connection never closes its socket: its owner does, once `serve`
+//! returned, so that Shutdown can wake a connection without racing its
+//! close.
+//!
 //! Bytes in the read buffer before `body_base` are the current head, lent
 //! to the handler: they never move while the request runs.
 const std = @import("std");
@@ -48,13 +52,48 @@ pub const Buffers = struct {
     handler_fields: []handler.Field,
 };
 
+/// The bytes `carveBuffers` needs for `given`.
+pub fn buffersBytes(given: limits.Limits) usize {
+    const fields = given.fields * (@sizeOf(head.Field) + @sizeOf(handler.Field));
+    const slack = @alignOf(head.Field) + @alignOf(handler.Field);
+    return fields + slack + given.read_buffer_bytes + given.write_buffer_bytes;
+}
+
+/// Cuts a connection's buffers out of `block`, which holds at least
+/// `buffersBytes(given)`.
+pub fn carveBuffers(block: []u8, given: limits.Limits) Buffers {
+    std.debug.assert(block.len >= buffersBytes(given));
+    var fixed: std.heap.FixedBufferAllocator = .init(block);
+    const allocator = fixed.allocator();
+    // buffersBytes counted every byte and the alignment of each part.
+    return .{
+        .request_fields = allocator.alloc(head.Field, given.fields) catch unreachable,
+        .handler_fields = allocator.alloc(handler.Field, given.fields) catch unreachable,
+        .read = allocator.alloc(u8, given.read_buffer_bytes) catch unreachable,
+        .write = allocator.alloc(u8, given.write_buffer_bytes) catch unreachable,
+    };
+}
+
 pub const Options = struct {
     limits: limits.Limits = .{},
     deadlines: limits.Deadlines = .{},
     events: events.Sink = .{},
-    /// Pulled by the server when Shutdown's deadline passes.
-    shutdown: *stream.Trigger,
+    shutdown: *Shutdown,
 };
+
+/// What Shutdown shares with every connection.
+pub const Shutdown = struct {
+    /// Set when Shutdown begins: responses say Connection: close, and a
+    /// connection waiting for its next request ends.
+    draining: std.atomic.Value(bool) = .init(false),
+    /// Pulled when the drain deadline passes, or at a second Shutdown: it
+    /// cancels the handlers still running.
+    trigger: stream.Trigger = .{},
+};
+
+/// Where a connection is, for Shutdown: only a connection waiting for its
+/// next request may be closed under it.
+pub const State = enum(u8) { busy, idle, closing };
 
 pub fn H1(comptime App: type) type {
     return struct {
@@ -69,6 +108,7 @@ pub fn H1(comptime App: type) type {
         start: usize = 0,
         end: usize = 0,
         body_base: usize = 0,
+        state: std.atomic.Value(State) = .init(.busy),
         /// When the connection was accepted, for `connection_age_ms`.
         born: std.Io.Clock.Timestamp = undefined,
         current: Current = undefined,
@@ -98,7 +138,8 @@ pub fn H1(comptime App: type) type {
             body_received: u64 = 0,
         };
 
-        /// Serves requests until the connection ends, then closes it.
+        /// Serves requests until the connection ends, then shuts it down;
+        /// the caller closes the socket.
         pub fn serve(self: *Self) void {
             defer self.closeGracefully();
             self.born = .now(self.io, .awake);
@@ -111,10 +152,33 @@ pub fn H1(comptime App: type) type {
             }
         }
 
+        /// Shutdown has begun: ends the connection if it is waiting for its
+        /// next request, or for the peer to close after the last response.
+        /// Any task may call it.
+        pub fn wakeIfIdle(self: *Self) void {
+            const was = self.state.cmpxchgStrong(.idle, .closing, .seq_cst, .seq_cst) orelse State.idle;
+            if (was != .busy) self.tcp.shutdownReceive(self.io);
+        }
+
+        /// The drain deadline passed: ends every wait of the connection.
+        pub fn interrupt(self: *Self) void {
+            self.tcp.shutdownReceive(self.io);
+        }
+
+        fn draining(self: *const Self) bool {
+            return self.options.shutdown.draining.load(.seq_cst);
+        }
+
         fn readHead(self: *Self) HeadError!head.Head {
             self.compact(0);
             const deadlines = self.options.deadlines;
             var started = self.start < self.end;
+            if (!started) {
+                // Idle first, then the check: Shutdown sets the flag first,
+                // then wakes the idle, so one of the two sees the other.
+                self.state.store(.idle, .seq_cst);
+                if (self.draining()) return error.Quiet;
+            }
             var deadline: runtime.Deadline = .fromNow(self.io, if (started) deadlines.head_ms else deadlines.idle_ms);
             while (true) {
                 switch (try head.parse(self.buffered(), self.buffers.request_fields, self.headCeilings())) {
@@ -123,7 +187,12 @@ pub fn H1(comptime App: type) type {
                 }
                 if (self.end == self.buffers.read.len) return error.HeadTooLarge;
                 self.end += self.tcp.read(self.io, self.buffers.read[self.end..], deadline) catch return error.Quiet;
-                if (!started) deadline = .fromNow(self.io, deadlines.head_ms);
+                if (!started) {
+                    // Shutdown is closing it: a request that arrives now
+                    // is not taken, as if it came after the close.
+                    if (self.state.cmpxchgStrong(.idle, .busy, .seq_cst, .seq_cst) != null) return error.Quiet;
+                    deadline = .fromNow(self.io, deadlines.head_ms);
+                }
                 started = true;
             }
         }
@@ -155,7 +224,7 @@ pub fn H1(comptime App: type) type {
                 .target = request_head.target,
                 .version = request_head.version,
                 .head_request = std.mem.eql(u8, request_head.method, "HEAD"),
-                .keep_alive = !last and !self.tooOld() and wantsKeepAlive(request_head),
+                .keep_alive = !last and !self.tooOld() and !self.draining() and wantsKeepAlive(request_head),
                 .expects_continue = http_1_1 and hasToken(request_head.fields, "expect", "100-continue"),
                 .body = try .init(request_head.framing, self.bodyCeilings()),
             };
@@ -181,7 +250,7 @@ pub fn H1(comptime App: type) type {
             const deadlines = self.options.deadlines;
             const guard: stream.Guard = .{
                 .deadline = if (deadlines.request_ms) |ms| (runtime.Deadline.fromNow(self.io, ms)).at else null,
-                .trigger = self.options.shutdown,
+                .trigger = &self.options.shutdown.trigger,
                 .grace = .{ .raw = .fromMilliseconds(deadlines.cancel_grace_ms), .clock = .awake },
                 .events = self.options.events,
             };
@@ -227,12 +296,14 @@ pub fn H1(comptime App: type) type {
             self.writeAll(&.{self.buffers.write[0..written.len]}) catch {};
         }
 
+        /// Sends a FIN and reads what the peer still sends for a short
+        /// while. The owner closes the socket.
         fn closeGracefully(self: *Self) void {
+            self.state.store(.closing, .seq_cst);
             self.tcp.shutdownSend(self.io);
             const deadline: runtime.Deadline = .fromNow(self.io, self.options.deadlines.linger_ms);
             var discard: [512]u8 = undefined;
             while (true) _ = self.tcp.read(self.io, &discard, deadline) catch break;
-            self.tcp.close(self.io);
         }
 
         // The Exchange the stream drives.
@@ -255,7 +326,7 @@ pub fn H1(comptime App: type) type {
                 .length = length,
                 .request_version = self.current.version,
                 .head_request = self.current.head_request,
-                .keep_alive = self.current.keep_alive,
+                .keep_alive = self.current.keep_alive and !self.draining(),
             }) catch return error.InvalidResponse;
             if (written.dropped > 0) {
                 self.options.events.emit(.{ .fields_dropped = .{ .target = self.current.target, .count = written.dropped } });

@@ -13,10 +13,23 @@ pub const EndCause = enum(u8) {
     malformed_body,
 };
 
+/// Why a connection was refused at accept.
+pub const RefuseReason = enum {
+    /// `limits.connections` are open.
+    connections,
+    /// `limits.memory_bytes` has no room for another connection.
+    memory,
+    /// The runtime cannot run another task.
+    concurrency,
+};
+
 /// Something the server reports. Slices are lent for the call only.
 pub const Event = union(enum) {
     /// A request ended; `status` is the response's, 0 when none was sent.
     request_ended: struct { target: []const u8, status: u16, cause: EndCause },
+    /// A connection closed as soon as it was accepted, because taking it
+    /// would pass a ceiling.
+    connection_refused: struct { reason: RefuseReason },
     /// A head refused before any handler ran (400, 413, 414, 431, 501, 505).
     head_refused: struct { status: u16 },
     /// Fields the handler set that the server owns (hop-by-hop, framing)

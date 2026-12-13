@@ -11,6 +11,7 @@ const events = @import("events");
 const test_io = @import("test_io");
 const H1 = @import("h1.zig").H1;
 const Options = @import("h1.zig").Options;
+const Shutdown = @import("h1.zig").Shutdown;
 
 fn io() std.Io {
     return test_io.io();
@@ -57,7 +58,7 @@ const App = struct {
 /// Runs one connection on the server side of a fresh socket pair.
 const Server = struct {
     options: Options,
-    shutdown: stream.Trigger = .{},
+    shutdown: Shutdown = .{},
     /// The arena's capacity when the connection ended.
     arena_capacity: usize = 0,
     recorder: Recorder = .{},
@@ -82,6 +83,7 @@ const Server = struct {
             .arena = &arena,
         };
         connection.serve();
+        connection.tcp.close(io());
         server.arena_capacity = arena.queryCapacity();
     }
 };
@@ -101,7 +103,7 @@ const Recorder = struct {
             .request_ended => |*ended| ended.target = recorder.keep(ended.target),
             .fields_dropped => |*dropped| dropped.target = recorder.keep(dropped.target),
             .handler_stuck => |*stuck| stuck.target = recorder.keep(stuck.target),
-            .head_refused => {},
+            .head_refused, .connection_refused => {},
         }
         recorder.seen[recorder.count] = kept;
         recorder.count += 1;
