@@ -746,6 +746,7 @@ test {
     _ = @import("e2e/server_limits_test.zig");
     _ = @import("e2e/admission_test.zig");
     _ = @import("e2e/max_threads_test.zig");
+    _ = @import("e2e/max_connections_test.zig");
     _ = @import("e2e/modules_test.zig");
     _ = @import("e2e/unix_socket_test.zig");
 }

@@ -141,6 +141,14 @@ pub const Config = struct {
     /// once, so the server's memory stays bounded however many clients
     /// come. 0: no ceiling. Ignored by the zio backend. Default: 200.
     max_threads: u32 = 200,
+    /// Connections open at once, with `-Dserver=dragonfly`: past it a new
+    /// connection takes the place of one idle for a second since its last
+    /// request, or is closed when there is none. Default: 10000.
+    max_connections: u32 = 10_000,
+    /// What open connections may hold together (buffers and kept request
+    /// memory), with `-Dserver=dragonfly`: a connection that would pass it
+    /// is closed at accept, never in the middle of a request. Default: 512 MiB.
+    connections_memory_bytes: u64 = 512 * 1024 * 1024,
     /// Fractions of the memory limit (the container's, read from its
     /// cgroup once a second, or `memory_limit_bytes`) at which the server
     /// protects itself: from `memory_close_at` every response closes its

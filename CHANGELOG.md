@@ -570,6 +570,9 @@ used.
   of the limit and new requests get 503 from `Config.memory_refuse_at`
   (0.95), instead of the process growing until it is killed. Both
   servers.
+- **`Config.max_connections` (10,000) and `Config.connections_memory_bytes`
+  (512 MiB)** set Dragonfly's connection and memory ceilings
+  (`-Dserver=dragonfly`), which were fixed at those values.
 - **`Config.max_threads` (200) bounds the threaded backend.** A
   connection holds a thread there and a thread never ends once started,
   so the memory of the busiest moment used to stay for good (and kept a

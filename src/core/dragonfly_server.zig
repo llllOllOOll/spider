@@ -53,6 +53,8 @@ fn configOf(config: Config) dragonfly.limits.Config {
         .limits = .{
             .body_bytes = config.max_body_bytes,
             .request_memory_retain_bytes = config.request_memory_retain,
+            .connections = config.max_connections,
+            .memory_bytes = config.connections_memory_bytes,
         },
         .deadlines = .{
             .idle_ms = deadline(config.keepalive_timeout_ms),
