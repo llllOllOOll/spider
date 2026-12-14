@@ -181,6 +181,21 @@ const ConnCtx = struct {
     admission: *Admission,
 };
 
+/// When a refused connection was last logged (awake clock, seconds): one
+/// line a second at most, however many are refused.
+var refused_logged_at: std.atomic.Value(i64) = .init(0);
+
+fn logRefusedConnection(io: Io, err: anyerror) void {
+    const now: i64 = @intCast(@divTrunc(Io.Timestamp.now(io, .awake).nanoseconds, std.time.ns_per_s));
+    const last = refused_logged_at.load(.monotonic);
+    if (now == last or refused_logged_at.cmpxchgStrong(last, now, .monotonic, .monotonic) != null) return;
+    if (err == error.ConcurrencyUnavailable) {
+        std.log.warn("overload: closing new connections, every thread is busy (max_threads)", .{});
+    } else {
+        std.log.err("worker concurrent error: {s}", .{@errorName(err)});
+    }
+}
+
 fn workerLoop(wctx: WorkerCtx) void {
     var group: std.Io.Group = .init;
     var failures: u32 = 0;
@@ -230,7 +245,9 @@ fn workerLoop(wctx: WorkerCtx) void {
             .arenas = wctx.arenas,
             .admission = wctx.admission,
         }}) catch |err| {
-            std.log.err("worker concurrent error: {s}", .{@errorName(err)});
+            // At Config.max_threads (threaded backend) the connection is
+            // closed: the server keeps its memory bounded.
+            logRefusedConnection(wctx.io, err);
             stream.close(wctx.io);
         };
     }
@@ -2551,7 +2568,12 @@ pub fn Server(comptime T: type) type {
 
             // With the process's environment: a process a handler starts
             // through `c.io()` gets it, as it does on zio.
-            var threaded: Io.Threaded = .init(gpa, .{ .environ = processEnviron() });
+            var threaded: Io.Threaded = .init(gpa, .{
+                .environ = processEnviron(),
+                // A connection holds a thread, and a thread never ends:
+                // without a ceiling the memory of the busiest moment stays.
+                .concurrent_limit = if (self.config.max_threads == 0) .unlimited else .limited(self.config.max_threads),
+            });
             defer threaded.deinit();
             const io = threaded.io();
             assets_mod.configure(io, self.static_config.dir, self.static_config.prefix);

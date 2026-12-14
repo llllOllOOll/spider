@@ -570,6 +570,12 @@ used.
   of the limit and new requests get 503 from `Config.memory_refuse_at`
   (0.95), instead of the process growing until it is killed. Both
   servers.
+- **`Config.max_threads` (200) bounds the threaded backend.** A
+  connection holds a thread there and a thread never ends once started,
+  so the memory of the busiest moment used to stay for good (and kept a
+  memory limit's refusals on after the load was gone). Past the ceiling
+  a new connection is closed at once; one log line a second says so.
+  0: no ceiling. The zio backend ignores it.
 - **`spider.pg` pool settings:** `pool_timeout_ms`, `queue_target_ms`,
   `queue_interval_ms` and `statement_timeout_ms` in `DbConfig`
   (`PG_POOL_TIMEOUT_MS`, `PG_QUEUE_TARGET_MS`, `PG_QUEUE_INTERVAL_MS`,

@@ -135,6 +135,12 @@ pub const Config = struct {
     /// An SSE or WebSocket stream stops counting once it starts. 0: no
     /// limit. Default: 0.
     max_in_flight: u32 = 0,
+    /// Threads the threaded backend may run at once. There each open
+    /// connection holds a thread, and a thread stays once started, with
+    /// the memory it used: past the ceiling a new connection is closed at
+    /// once, so the server's memory stays bounded however many clients
+    /// come. 0: no ceiling. Ignored by the zio backend. Default: 200.
+    max_threads: u32 = 200,
     /// Fractions of the memory limit (the container's, read from its
     /// cgroup once a second, or `memory_limit_bytes`) at which the server
     /// protects itself: from `memory_close_at` every response closes its
