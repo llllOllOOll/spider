@@ -23,7 +23,9 @@ pub const Pool = struct {
     _missing: usize,
     _allocator: Allocator,
     _mutex: Io.Mutex,
-    _cond: Io.Condition,
+    // Callers waiting for a connection, first come first served.
+    _waiters: std.DoublyLinkedList,
+    _queue: Queue,
     _ssl_ctx: ?*lib.SSLCtx,
     _reconnector: Reconnector,
     _arena: std.heap.ArenaAllocator,
@@ -32,8 +34,19 @@ pub const Pool = struct {
         size: u16 = 10,
         auth: Conn.AuthOpts = .{},
         connect: Conn.Opts = .{},
+        /// Longest wait for a connection, in milliseconds: past it the
+        /// caller gets error.QueueTimeout.
         timeout: u32 = 10 * std.time.ms_per_s,
         connect_on_init_count: ?u16 = null,
+        /// The wait for a connection the pool aims for, in milliseconds.
+        /// When even the shortest wait of a whole `queue_interval` was
+        /// longer, the pool is overloaded: from then on a caller that has
+        /// waited more than twice the target gets error.QueueTimeout at
+        /// once, instead of queueing behind work the database cannot do.
+        queue_target: u32 = 50,
+        /// The window, in milliseconds, over which the shortest wait is
+        /// measured against `queue_target`.
+        queue_interval: u32 = 2000,
     };
 
     pub const Stats = struct {
@@ -41,6 +54,7 @@ pub const Pool = struct {
         available: usize,
         missing: usize,
         in_use: usize,
+        waiting: usize,
     };
 
     pub fn initUri(io: Io, allocator: Allocator, uri: std.Uri, opts: Opts) !*Pool {
@@ -78,8 +92,9 @@ pub const Pool = struct {
 
         pool.* = .{
             ._io = io,
-            ._cond = .init,
             ._mutex = .init,
+            ._waiters = .{},
+            ._queue = Queue.init(opts, Io.Timestamp.now(io, .awake).nanoseconds),
             ._conns = conns,
             ._arena = arena,
             ._opts = opts_copy,
@@ -123,55 +138,65 @@ pub const Pool = struct {
         self._arena.deinit();
     }
 
+    /// A connection from the pool, waiting for one when none is free.
+    /// Waiters are served in the order they came. Fails with
+    /// error.QueueTimeout when the wait passes `Opts.timeout`, or at once
+    /// when the pool is overloaded (see `Opts.queue_target`), and with
+    /// error.PoolExhausted when no connection is open at all.
     pub fn acquire(self: *Pool) !*Conn {
-        const conns = self._conns;
         const io = self._io;
-        const deadline = @as(i64, @intCast(self._timeout));
-        const start = std.Io.Timestamp.now(io, .awake);
-
         try self._mutex.lock(io);
-        errdefer self._mutex.unlock(io);
 
-        const SelectResult = union(enum) { t: Io.Cancelable!void, c: Io.Cancelable!void };
-        var select_buf: [1]SelectResult = undefined;
-
-        while (true) {
-            const available = self._available;
-            const missing = self._missing;
-
-            if (available == 0) {
-                // Check if pool is completely exhausted
-                const total_alive = self._conns.len - missing;
-                if (total_alive == 0) {
-                    return error.PoolExhausted;
-                }
-
-                lib.metrics.poolEmpty();
-
-                // Calculate remaining timeout
-                const now = std.Io.Timestamp.now(io, .awake);
-                const elapsed = start.durationTo(now).toNanoseconds();
-                if (elapsed >= deadline) {
-                    return error.Timeout;
-                }
-
-                const remaining_ns = deadline - elapsed;
-
-                var select: Io.Select(SelectResult) = .init(io, &select_buf);
-                defer select.cancelDiscard();
-                try select.concurrent(.t, Io.sleep, .{ io, .fromNanoseconds(remaining_ns), .awake });
-                try select.concurrent(.c, Io.Condition.wait, .{ &self._cond, io, &self._mutex });
-
-                _ = try select.await();
-                continue;
-            }
-
-            const index = available - 1;
-            const conn = conns[index];
+        if (self._available > 0) {
+            const index = self._available - 1;
             self._available = index;
             self._mutex.unlock(io);
-            return conn;
+            return self._conns[index];
         }
+        if (self._conns.len - self._missing == 0) {
+            self._mutex.unlock(io);
+            return error.PoolExhausted;
+        }
+
+        lib.metrics.poolEmpty();
+        var waiter: Waiter = .{ .sent = nowNs(io) };
+        self._waiters.append(&waiter.node);
+        const deadline = waiter.sent + @as(i96, self._timeout);
+
+        while (waiter.state == .waiting) {
+            // No timer runs beside the pool: the waiters themselves wake at
+            // each queue interval to check whether the queue is moving.
+            const wake = @min(deadline, self._queue.poll_at);
+            self._mutex.unlock(io);
+            const waited = waiter.event.waitTimeout(io, .{ .deadline = .{
+                .raw = .fromNanoseconds(wake),
+                .clock = .awake,
+            } });
+            self._mutex.lockUncancelable(io);
+            if (waiter.state != .waiting) break;
+
+            waited catch |err| switch (err) {
+                error.Timeout => {},
+                error.Canceled => {
+                    self._waiters.remove(&waiter.node);
+                    self._mutex.unlock(io);
+                    return error.Canceled;
+                },
+            };
+            const now = nowNs(io);
+            if (now >= self._queue.poll_at) self.poll(now);
+            if (waiter.state == .waiting and now >= deadline) {
+                self._waiters.remove(&waiter.node);
+                waiter.state = .dropped;
+            }
+        }
+        self._mutex.unlock(io);
+
+        return switch (waiter.state) {
+            .served => waiter.conn.?,
+            .dropped => error.QueueTimeout,
+            .waiting => unreachable,
+        };
     }
 
     pub fn release(self: *Pool, conn: *Conn) void {
@@ -201,13 +226,83 @@ pub const Pool = struct {
             };
         }
 
-        var conns = self._conns;
         self._mutex.lockUncancelable(io);
-        const available = self._available;
-        conns[available] = conn_to_add;
-        self._available = available + 1;
-        self._mutex.unlock(io);
-        self._cond.signal(io);
+        defer self._mutex.unlock(io);
+        if (self.handOver(conn_to_add, nowNs(io))) return;
+        self._conns[self._available] = conn_to_add;
+        self._available += 1;
+    }
+
+    /// Gives a connection coming back to the pool to the next waiter.
+    /// At the start of an interval the first waiter is served and the
+    /// queue is marked slow when even the shortest wait of the interval
+    /// that ended passed the target; while it is slow, waiters past twice
+    /// the target are dropped. false: nobody to give it to. Called with
+    /// the mutex held.
+    fn handOver(self: *Pool, conn: *Conn, now: i96) bool {
+        var queue = &self._queue;
+        if (now >= queue.next) {
+            queue.slow = queue.delay > queue.target;
+            queue.next = now + queue.interval;
+            const node = self._waiters.popFirst() orelse {
+                queue.delay = 0;
+                return false;
+            };
+            const waiter = Waiter.of(node);
+            queue.delay = now - waiter.sent;
+            waiter.finish(self._io, .served, conn);
+            return true;
+        }
+        while (self._waiters.popFirst()) |node| {
+            const waiter = Waiter.of(node);
+            const delay = now - waiter.sent;
+            if (queue.slow and delay > 2 * queue.target) {
+                waiter.finish(self._io, .dropped, null);
+                continue;
+            }
+            queue.delay = @min(queue.delay, delay);
+            waiter.finish(self._io, .served, conn);
+            return true;
+        }
+        queue.delay = 0;
+        return false;
+    }
+
+    /// What the pool does at each queue interval while callers wait: when
+    /// the first waiter has not moved since the last check and the queue
+    /// has been slow for a whole interval, every waiter past twice the
+    /// target is dropped, even if no connection comes back to wake them.
+    /// Called with the mutex held.
+    fn poll(self: *Pool, now: i96) void {
+        var queue = &self._queue;
+        const first = self._waiters.first;
+        const head_sent = if (first) |node| Waiter.of(node).sent else now;
+        if (first != null and head_sent <= queue.poll_last_sent) {
+            const delay = now - head_sent;
+            if (now >= queue.next and queue.delay > queue.target) {
+                queue.slow = true;
+                queue.delay = delay;
+                queue.next = now + queue.interval;
+                self.dropOlderThan(now - 2 * queue.target);
+            } else if (now >= queue.next) {
+                queue.slow = false;
+                queue.delay = delay;
+                queue.next = now + queue.interval;
+            }
+        }
+        queue.poll_last_sent = head_sent;
+        queue.poll_at = now + queue.interval;
+    }
+
+    fn dropOlderThan(self: *Pool, sent_before: i96) void {
+        var node = self._waiters.first;
+        while (node) |n| {
+            node = n.next;
+            const waiter = Waiter.of(n);
+            if (waiter.sent >= sent_before) break;
+            self._waiters.remove(n);
+            waiter.finish(self._io, .dropped, null);
+        }
     }
 
     pub fn newListener(self: *Pool) !Listener {
@@ -230,6 +325,7 @@ pub const Pool = struct {
             .available = available,
             .missing = missing,
             .in_use = size - available - missing,
+            .waiting = self._waiters.len(),
         };
     }
 
@@ -277,6 +373,58 @@ pub const Pool = struct {
         return conn.rowUnsafeOpts(sql, values, opts);
     }
 };
+
+/// A caller waiting in `Pool.acquire`, on its own stack.
+const Waiter = struct {
+    node: std.DoublyLinkedList.Node = .{},
+    /// When it started waiting (awake clock, nanoseconds).
+    sent: i96,
+    state: enum { waiting, served, dropped } = .waiting,
+    conn: ?*Conn = null,
+    event: Io.Event = .unset,
+
+    fn of(node: *std.DoublyLinkedList.Node) *Waiter {
+        return @alignCast(@fieldParentPtr("node", node));
+    }
+
+    /// Set with the pool's mutex held; the waiter reads it after waking.
+    fn finish(waiter: *Waiter, io: Io, state: @TypeOf(waiter.state), conn: ?*Conn) void {
+        waiter.state = state;
+        waiter.conn = conn;
+        waiter.event.set(io);
+    }
+};
+
+/// The queue's state for telling a slow pool from a busy one (nanoseconds,
+/// awake clock), guarded by the pool's mutex.
+const Queue = struct {
+    target: i96,
+    interval: i96,
+    /// The shortest wait seen in the current interval.
+    delay: i96 = 0,
+    slow: bool = false,
+    /// When the current interval ends.
+    next: i96,
+    /// When the waiters next check the queue, and when the first waiter
+    /// came at the last check.
+    poll_at: i96,
+    poll_last_sent: i96,
+
+    fn init(opts: Pool.Opts, now: i96) Queue {
+        const interval = @as(i96, opts.queue_interval) * std.time.ns_per_ms;
+        return .{
+            .target = @as(i96, opts.queue_target) * std.time.ns_per_ms,
+            .interval = interval,
+            .next = now,
+            .poll_at = now + interval,
+            .poll_last_sent = now,
+        };
+    }
+};
+
+fn nowNs(io: Io) i96 {
+    return Io.Timestamp.now(io, .awake).nanoseconds;
+}
 
 const Reconnector = struct {
     // number of connections that the pool is missing, i.e. how many need to be
@@ -573,4 +721,102 @@ fn testPool(p: *Pool) void {
         _ = conn.exec("insert into pool_test (id) values ($1)", .{i}) catch unreachable;
         conn.release();
     }
+}
+
+test "Pool: a queue that stays slow drops its waiters" {
+    // One connection, held well past the queue target: the waiters are
+    // dropped with error.QueueTimeout instead of waiting for it.
+    var pool = try Pool.init(t.io, t.allocator, .{
+        .size = 1,
+        .connect = .{ .port = t.getTestPort() },
+        .auth = t.authOpts(.{}),
+        .queue_target = 10,
+        .queue_interval = 50,
+    }, null);
+    defer pool.deinit();
+
+    const held = try pool.acquire();
+    var outcomes: [4]Outcome = undefined;
+    var threads: [4]std.Thread = undefined;
+    for (&threads, &outcomes) |*thread, *outcome| {
+        thread.* = try std.Thread.spawn(.{}, acquireOnce, .{ pool, outcome });
+    }
+    sleepMs(400);
+    pool.release(held);
+    for (threads) |thread| thread.join();
+
+    for (outcomes) |outcome| {
+        try t.expectEqual(true, outcome.dropped);
+        try t.expectEqual(true, outcome.waited_ms < 400);
+    }
+    try t.expectEqual(1, pool.stats().available);
+}
+
+test "Pool: waiters are served in the order they came" {
+    var pool = try Pool.init(t.io, t.allocator, .{
+        .size = 1,
+        .connect = .{ .port = t.getTestPort() },
+        .auth = t.authOpts(.{}),
+    }, null);
+    defer pool.deinit();
+
+    const held = try pool.acquire();
+    var order = Order{};
+    var threads: [3]std.Thread = undefined;
+    for (&threads, 0..) |*thread, i| {
+        thread.* = try std.Thread.spawn(.{}, acquireInOrder, .{ pool, &order, @as(u8, @intCast(i)) });
+        sleepMs(15);
+    }
+    pool.release(held);
+    for (threads) |thread| thread.join();
+
+    try t.expectEqual(3, order.count);
+    try t.expectEqual([3]u8{ 0, 1, 2 }, order.seen);
+}
+
+test "Pool: a waiter past the pool timeout gets error.QueueTimeout" {
+    var pool = try Pool.init(t.io, t.allocator, .{
+        .size = 1,
+        .connect = .{ .port = t.getTestPort() },
+        .auth = t.authOpts(.{}),
+        .timeout = 100,
+        .queue_target = 1000,
+    }, null);
+    defer pool.deinit();
+
+    const held = try pool.acquire();
+    defer pool.release(held);
+    var outcome: Outcome = undefined;
+    acquireOnce(pool, &outcome);
+    try t.expectEqual(true, outcome.dropped);
+    try t.expectEqual(true, outcome.waited_ms >= 100 and outcome.waited_ms < 1000);
+    try t.expectEqual(0, pool.stats().waiting);
+}
+
+const Outcome = struct { dropped: bool, waited_ms: i64 };
+
+fn acquireOnce(pool: *Pool, outcome: *Outcome) void {
+    const start = Io.Timestamp.now(t.io, .awake);
+    const conn = pool.acquire();
+    outcome.waited_ms = @intCast(start.durationTo(Io.Timestamp.now(t.io, .awake)).toMilliseconds());
+    if (conn) |c| {
+        outcome.dropped = false;
+        pool.release(c);
+    } else |err| {
+        outcome.dropped = err == error.QueueTimeout;
+    }
+}
+
+const Order = struct { seen: [3]u8 = .{ 9, 9, 9 }, count: usize = 0 };
+
+fn acquireInOrder(pool: *Pool, order: *Order, i: u8) void {
+    const conn = pool.acquire() catch return;
+    order.seen[order.count] = i;
+    order.count += 1;
+    sleepMs(5);
+    pool.release(conn);
+}
+
+fn sleepMs(ms: i64) void {
+    Io.sleep(t.io, .fromMilliseconds(ms), .awake) catch {};
 }

@@ -12,6 +12,23 @@ used.
 
 ### Breaking changes
 
+- **`spider.pg` gives every statement 15 seconds.** Each connection
+  opens with `statement_timeout` set from `DbConfig.statement_timeout_ms`
+  (`PG_STATEMENT_TIMEOUT_MS`, default 15000): Postgres cancels a longer
+  statement and the call fails with `error.QueryCanceled`, a 503.
+  Migrations run without it. A report that needs more raises it; 0
+  turns it off. Behind PgBouncer, which refuses unknown startup
+  parameters, set 0 or list `statement_timeout` in its
+  `ignore_startup_parameters`.
+- **A call that cannot get a database connection fails with
+  `error.QueueTimeout`, a 503.** It was `error.Timeout`, answered 500,
+  after up to 10 seconds of waiting. Waiting callers are now served in
+  the order they came, and when the database stops keeping up (even the
+  shortest wait of `queue_interval_ms`, 2 s, passed `queue_target_ms`,
+  50 ms) a call that has waited more than twice the target fails at
+  once, so requests do not pile up in memory behind a slow database.
+  `error.PoolExhausted` (no connection open at all) is a 503 too.
+
 - **Spider needs Zig 0.17.1.** Zig 0.17.1 gave `std.http.Reader` a
   required `side` field, so the HTTP client's copy of `std.http.Client`
   (`modules/pacman/src/std_http/`) no longer compiled, and with it every
@@ -544,6 +561,20 @@ used.
 
 ### Added
 
+- **The server protects itself from overload.** `Config.max_in_flight`
+  (0, off, by default) caps the requests worked on at once: past it a new
+  request gets 503 at once instead of waiting; an SSE or WebSocket stream
+  stops counting once it starts. Under a memory limit (a container's,
+  read from its cgroup once a second, or `Config.memory_limit_bytes`),
+  responses close their connection from `Config.memory_close_at` (0.92)
+  of the limit and new requests get 503 from `Config.memory_refuse_at`
+  (0.95), instead of the process growing until it is killed. Both
+  servers.
+- **`spider.pg` pool settings:** `pool_timeout_ms`, `queue_target_ms`,
+  `queue_interval_ms` and `statement_timeout_ms` in `DbConfig`
+  (`PG_POOL_TIMEOUT_MS`, `PG_QUEUE_TARGET_MS`, `PG_QUEUE_INTERVAL_MS`,
+  `PG_STATEMENT_TIMEOUT_MS`). A connection no longer starts two threads
+  for each caller waiting for it on the threaded backend.
 - **Dragonfly, an HTTP server you can build Spider with.** `-Dserver=dragonfly`
   serves `listen()` through `modules/dragonfly/`, a server on the Zig
   standard library with a strict HTTP/1.1 codec, a deadline on every wait,

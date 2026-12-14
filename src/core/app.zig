@@ -53,6 +53,8 @@ const timed_stream = @import("timed_stream.zig");
 const TimedReader = timed_stream.TimedReader;
 const TimedWriter = timed_stream.TimedWriter;
 const ArenaRecycler = @import("arena_recycler.zig").ArenaRecycler;
+const admission_mod = @import("admission.zig");
+const Admission = admission_mod.Admission;
 const handler_mod = @import("handler.zig");
 const route_config = @import("../routing/route_config.zig");
 const origin_mod = @import("origin.zig");
@@ -156,6 +158,7 @@ const WorkerCtx = struct {
     path_middlewares: []const PathMiddlewareEntry,
     watchdog: *Watchdog,
     arenas: *ArenaRecycler,
+    admission: *Admission,
 };
 
 const ConnCtx = struct {
@@ -175,6 +178,7 @@ const ConnCtx = struct {
     path_middlewares: []const PathMiddlewareEntry,
     watchdog: *Watchdog,
     arenas: *ArenaRecycler,
+    admission: *Admission,
 };
 
 fn workerLoop(wctx: WorkerCtx) void {
@@ -224,6 +228,7 @@ fn workerLoop(wctx: WorkerCtx) void {
             .path_middlewares = wctx.path_middlewares,
             .watchdog = wctx.watchdog,
             .arenas = wctx.arenas,
+            .admission = wctx.admission,
         }}) catch |err| {
             std.log.err("worker concurrent error: {s}", .{@errorName(err)});
             stream.close(wctx.io);
@@ -639,6 +644,7 @@ pub const Site = struct {
     sse_hub: ?*Hub,
     global_middlewares: []const MiddlewareFn,
     path_middlewares: []const PathMiddlewareEntry,
+    admission: *Admission,
 };
 
 // The site of a worker or a connection, which name the same fields.
@@ -658,6 +664,7 @@ pub fn siteOf(ctx: anytype) Site {
         .sse_hub = ctx.sse_hub,
         .global_middlewares = ctx.global_middlewares,
         .path_middlewares = ctx.path_middlewares,
+        .admission = ctx.admission,
     };
 }
 
@@ -679,6 +686,9 @@ pub const Incoming = struct {
     take_over: ?ctx_mod.TakeOver = null,
     /// Set by a server that frames a streamed response itself.
     stream_out: ?ctx_mod.StreamOut = null,
+    /// The request's place in `Site.admission`, given back when a handler
+    /// starts a stream (set by `answer`).
+    slot: ?*admission_mod.Slot = null,
 
     fn rawStream(incoming: *Incoming) !Io.net.Stream {
         if (incoming.take_over) |take_over| {
@@ -708,6 +718,23 @@ pub const Reply = union(enum) {
 // origin check, then the route and its middleware chain.
 // internal: the request lifecycle both servers share.
 pub fn answer(site: Site, arena: std.mem.Allocator, in: *Incoming) Reply {
+    var slot = site.admission.enter(site.io);
+    if (slot.refused != null) {
+        return plainReply(arena, .service_unavailable, "Service Unavailable", in.request_id, slot.close);
+    }
+    defer slot.leave();
+    in.slot = &slot;
+    var reply = answerAdmitted(site, arena, in);
+    // Memory near the limit: connections close, so idle ones stop
+    // holding buffers (keep-alive off).
+    if (slot.close) switch (reply) {
+        .respond => |*r| r.close = true,
+        .taken => {},
+    };
+    return reply;
+}
+
+fn answerAdmitted(site: Site, arena: std.mem.Allocator, in: *Incoming) Reply {
     const method = in.request.head.method;
     const method_name = @tagName(method);
     const path = in.path;
@@ -857,6 +884,7 @@ fn routeResponse(site: Site, arena: std.mem.Allocator, in: *Incoming) !Response 
         ._stream = in.stream,
         ._take_over = in.take_over,
         ._stream_out = in.stream_out,
+        ._slot = in.slot,
         ._headers = in.headers,
         ._decorations = site.decorations,
         ._ws_hub = null,
@@ -2551,6 +2579,7 @@ pub fn Server(comptime T: type) type {
             const cpu_count = @max(1, self.config.workers orelse (std.Thread.getCpuCount() catch 2));
             var arenas: ArenaRecycler = .init(cpu_count);
             defer arenas.deinit();
+            var admission: Admission = .init(self.config);
 
             const threads = try gpa.alloc(std.Thread, cpu_count);
             defer gpa.free(threads);
@@ -2574,6 +2603,7 @@ pub fn Server(comptime T: type) type {
                 .path_middlewares = self.path_middlewares[0..self.path_middleware_count],
                 .watchdog = &watchdog,
                 .arenas = &arenas,
+                .admission = &admission,
             };
 
             if (comptime build_options.server == .dragonfly) {
@@ -2635,6 +2665,7 @@ pub fn Server(comptime T: type) type {
 
             var arenas: ArenaRecycler = .init(std.Thread.getCpuCount() catch 2);
             defer arenas.deinit();
+            var admission: Admission = .init(self.config);
 
             var watchdog: Watchdog = .{};
             self.startWatchdog(&watchdog, io);
@@ -2664,6 +2695,7 @@ pub fn Server(comptime T: type) type {
                 .path_middlewares = self.path_middlewares[0..self.path_middleware_count],
                 .watchdog = &watchdog,
                 .arenas = &arenas,
+                .admission = &admission,
             };
 
             if (comptime build_options.server == .dragonfly) {

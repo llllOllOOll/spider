@@ -298,7 +298,10 @@ pub fn buildHandler(comptime handler: fn (*Sse) anyerror!void) Handler {
         // internal: the route handler `buildHandler` returns.
         pub fn call(ctx: *Ctx) anyerror!Response {
             const hub = ctx._sse_hub orelse return ctx.text("", .{});
-            if (ctx._stream_out) |out| return streamed(ctx, hub, out);
+            if (ctx._stream_out) |out| {
+                ctx.streamStarted();
+                return streamed(ctx, hub, out);
+            }
 
             // The answer's head is written here and sent later: with the
             // first thing the stream carries, or when the handler says it

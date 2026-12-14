@@ -129,6 +129,24 @@ pub const Config = struct {
     /// for many idle keep-alive connections and little memory. Default:
     /// 1 MiB.
     request_memory_retain: usize = 1024 * 1024,
+    /// Requests worked on at once, both servers; past it a new request
+    /// gets 503 at once instead of waiting, so a slow database or a burst
+    /// turns into quick refusals rather than requests piling up in memory.
+    /// An SSE or WebSocket stream stops counting once it starts. 0: no
+    /// limit. Default: 0.
+    max_in_flight: u32 = 0,
+    /// Fractions of the memory limit (the container's, read from its
+    /// cgroup once a second, or `memory_limit_bytes`) at which the server
+    /// protects itself: from `memory_close_at` every response closes its
+    /// connection (no keep-alive); from `memory_refuse_at` new requests get
+    /// 503. Nothing happens without a limit. 0 turns each off. Defaults:
+    /// 0.92 and 0.95.
+    memory_close_at: f64 = 0.92,
+    memory_refuse_at: f64 = 0.95,
+    /// A memory limit of the app's own, in bytes, for `memory_close_at` and
+    /// `memory_refuse_at`; the container's still counts when it is smaller.
+    /// 0: the container's alone. Default: 0.
+    memory_limit_bytes: u64 = 0,
     /// Cross-site request check, on by default: a state-changing request a
     /// browser sends from another site (CSRF) or a cross-site WebSocket
     /// upgrade gets 403 before routing. Non-browser clients (webhooks,

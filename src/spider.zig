@@ -336,6 +336,8 @@ test {
     _ = @import("render/views.zig");
     _ = @import("render/embedded_test.zig");
     _ = @import("core/watchdog.zig");
+    _ = @import("core/admission.zig");
+    _ = @import("core/memory_pressure.zig");
     _ = @import("core/arena_recycler.zig");
     _ = @import("core/cancel_signal.zig");
     _ = @import("core/context_test.zig");

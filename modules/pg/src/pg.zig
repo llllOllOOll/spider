@@ -92,6 +92,27 @@ pub const DbConfig = struct {
     /// run once more, unless it was inside a transaction, which Postgres
     /// has then aborted.
     statement_cache: ?u16 = null,
+    /// Longest wait for a free connection, in milliseconds; past it the
+    /// call fails with error.QueueTimeout (a 503). null: `PG_POOL_TIMEOUT_MS`,
+    /// or 10000.
+    pool_timeout_ms: ?u32 = null,
+    /// The wait for a free connection the pool aims for, in milliseconds.
+    /// When even the shortest wait of a whole `queue_interval_ms` was longer,
+    /// the database is not keeping up: from then on a call that has waited
+    /// more than twice this fails at once with error.QueueTimeout instead of
+    /// queueing, so a slow database turns into quick 503s rather than
+    /// requests piling up in memory. null: `PG_QUEUE_TARGET_MS`, or 50.
+    queue_target_ms: ?u32 = null,
+    /// The window over which the shortest wait is compared with
+    /// `queue_target_ms`, in milliseconds. null: `PG_QUEUE_INTERVAL_MS`, or 2000.
+    queue_interval_ms: ?u32 = null,
+    /// Postgres cancels a statement that runs longer, in milliseconds, and
+    /// the call fails with error.QueryCanceled (a 503). Set on each
+    /// connection when it opens. Migrations run without it. 0: no limit
+    /// (Postgres's default). null: `PG_STATEMENT_TIMEOUT_MS`, or 15000. Behind
+    /// PgBouncer, which refuses unknown startup parameters, set 0 or list
+    /// `statement_timeout` in its `ignore_startup_parameters`.
+    statement_timeout_ms: ?u32 = null,
 };
 
 /// The values of `DbConfig.mapping`: see that field.
@@ -101,9 +122,18 @@ var db_pool: ?*pg_lib.Pool = null;
 var mapping_mode: MappingMode = .fail;
 var statement_cache: u16 = 0;
 var db_allocator: ?std.mem.Allocator = null;
+// The startup parameters every connection opens with (statement_timeout):
+// the pool reads them again when it reopens a connection.
+var startup_parameters: ?std.StringHashMap([]const u8) = null;
+var statement_timeout_text: [16]u8 = undefined;
 
 fn getEnv(key: []const u8, default: []const u8) []const u8 {
     return env.getOr(key, default);
+}
+
+fn getEnvU32(key: []const u8, default: u32) u32 {
+    const val = env.get(key) orelse return default;
+    return std.fmt.parseInt(u32, val, 10) catch default;
 }
 
 fn getEnvInt(key: []const u8, default: u16) u16 {
@@ -136,17 +166,31 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, overrides: DbConfig) !void
     const pool_size: u16 = @intCast(overrides.pool_size orelse 10);
     statement_cache = overrides.statement_cache orelse getEnvInt("PG_STATEMENT_CACHE", 256);
 
+    const statement_timeout_ms = overrides.statement_timeout_ms orelse getEnvU32("PG_STATEMENT_TIMEOUT_MS", 15_000);
+    if (statement_timeout_ms > 0) {
+        var params: std.StringHashMap([]const u8) = .init(allocator);
+        errdefer params.deinit();
+        const text = std.fmt.bufPrint(&statement_timeout_text, "{d}", .{statement_timeout_ms}) catch unreachable;
+        try params.put("statement_timeout", text);
+        startup_parameters = params;
+    }
+    errdefer freeStartupParameters();
+
     const opts = pg_lib.Pool.Opts{
         .size = pool_size,
         .auth = .{
             .username = user,
             .password = password,
             .database = database,
+            .startup_parameters = startup_parameters,
         },
         .connect = .{
             .host = host,
             .port = port,
         },
+        .timeout = overrides.pool_timeout_ms orelse getEnvU32("PG_POOL_TIMEOUT_MS", 10_000),
+        .queue_target = overrides.queue_target_ms orelse getEnvU32("PG_QUEUE_TARGET_MS", 50),
+        .queue_interval = overrides.queue_interval_ms orelse getEnvU32("PG_QUEUE_INTERVAL_MS", 2000),
     };
 
     var pg_err_msg: ?[]const u8 = null;
@@ -188,7 +232,13 @@ pub fn deinit() void {
         p.deinit();
         db_pool = null;
     }
+    freeStartupParameters();
     db_allocator = null;
+}
+
+fn freeStartupParameters() void {
+    if (startup_parameters) |*params| params.deinit();
+    startup_parameters = null;
 }
 
 // internal: query() on a connection taken with acquireConn() (migrations.zig
@@ -2065,6 +2115,8 @@ test "DbConfig - defaults" {
     try std.testing.expect(dbcfg.user == null);
     try std.testing.expect(dbcfg.password == null);
     try std.testing.expect(dbcfg.pool_size == null);
+    try std.testing.expect(dbcfg.pool_timeout_ms == null);
+    try std.testing.expect(dbcfg.statement_timeout_ms == null);
 }
 
 test "init and deinit lifecycle" {
@@ -2734,4 +2786,40 @@ test "statement cache: a query with an optional filter runs unnamed, planned for
     // The same statement without the optional filter is kept.
     _ = try queryOn(conn, i32, a, "SELECT count(*)::int FROM generate_series(1, 10) g WHERE g::text = $1", .{"3"});
     try std.testing.expectEqual(before + 1, conn._prepared_statements.count());
+}
+
+const Setting = struct { statement_timeout: []const u8 };
+
+test "statement_timeout_ms: a query past it is canceled by Postgres (error.QueryCanceled)" {
+    if (test_threaded == null) test_threaded = std.Io.Threaded.init(std.testing.allocator, .{});
+    try init(std.testing.allocator, test_threaded.?.io(), .{ .pool_size = 1, .statement_timeout_ms = 100 });
+    defer deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try std.testing.expectError(error.QueryCanceled, query(void, a, "SELECT pg_sleep(1)", .{}));
+    // The connection stays usable, with the same limit.
+    try std.testing.expectEqualStrings("100ms", (try queryOne(Setting, a, "SHOW statement_timeout", .{})).?.statement_timeout);
+}
+
+test "statement_timeout_ms: 0 leaves Postgres's own (no limit)" {
+    if (test_threaded == null) test_threaded = std.Io.Threaded.init(std.testing.allocator, .{});
+    try init(std.testing.allocator, test_threaded.?.io(), .{ .pool_size = 1, .statement_timeout_ms = 0 });
+    defer deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("0", (try queryOne(Setting, arena.allocator(), "SHOW statement_timeout", .{})).?.statement_timeout);
+}
+
+test "pool_timeout_ms: a caller that cannot get a connection in time gets error.QueueTimeout" {
+    if (test_threaded == null) test_threaded = std.Io.Threaded.init(std.testing.allocator, .{});
+    try init(std.testing.allocator, test_threaded.?.io(), .{ .pool_size = 1, .pool_timeout_ms = 100 });
+    defer deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var tx = try begin();
+    defer tx.rollback();
+    try std.testing.expectError(error.QueueTimeout, query(i32, arena.allocator(), "SELECT 1", .{}));
 }

@@ -15,6 +15,7 @@ const embedded = @import("../render/embedded.zig");
 const template_names = @import("../render/template_name.zig");
 const Hub = @import("../ws/hub.zig").Hub;
 const Watchdog = @import("watchdog.zig").Watchdog;
+const admission_mod = @import("admission.zig");
 const RouteMeta = @import("../routing/router.zig").RouteMeta;
 const i18n = @import("../i18n/i18n.zig");
 const elroy_runtime = @import("../render/elroy/runtime.zig");
@@ -278,6 +279,9 @@ pub const Ctx = struct {
     // internal: set by a server that streams a response itself; the SSE
     // route answers through it and leaves the socket alone.
     _stream_out: ?StreamOut = null,
+    // The request's place among those in flight (admission.zig), given
+    // back when the handler starts a stream.
+    _slot: ?*admission_mod.Slot = null,
     _headers: std.StringHashMapUnmanaged([]const u8) = .{},
     _decorations: ?*const anyopaque = null,
     _last_template: ?[]const u8 = null,
@@ -1189,11 +1193,19 @@ pub const Ctx = struct {
     // only when asked, this takes the connection over: no HTTP response
     // goes out for this request afterwards.
     pub fn rawStream(self: *Ctx) !std.Io.net.Stream {
+        self.streamStarted();
         if (self._take_over) |take_over| {
             self._stream = try take_over.take(take_over.context);
             self._take_over = null;
         }
         return self._stream;
+    }
+
+    // internal: a stream (SSE, WebSocket) lasts as long as its client
+    // stays: it stops counting among the requests in flight
+    // (Config.max_in_flight) once it starts.
+    pub fn streamStarted(self: *Ctx) void {
+        if (self._slot) |slot| slot.leave();
     }
 
     /// The immediate TCP peer's address (no port), allocated in `arena`.
@@ -1604,7 +1616,8 @@ pub const Ctx = struct {
 /// - 422: `error.RaisedException` (a RAISE in a trigger or a function).
 /// - 502: `error.OAuthProfileFailed`.
 /// - 503: `error.SerializationFailure`, `error.DeadlockDetected`,
-///   `error.LockNotAvailable`, `error.QueryCanceled`.
+///   `error.LockNotAvailable`, `error.QueryCanceled`, `error.QueueTimeout`
+///   and `error.PoolExhausted` (no free database connection in time).
 /// - 500: every other error, `error.MissingPathParam` among them (a
 ///   `spider.Path` the route does not capture: the app's bug, refused when
 ///   the route is registered).
@@ -1667,6 +1680,10 @@ pub fn statusForError(err: anyerror) std.http.Status {
         error.DeadlockDetected,
         error.LockNotAvailable,
         error.QueryCanceled,
+        // The database is not keeping up, or not reachable at all: the
+        // pool gave no connection in time.
+        error.QueueTimeout,
+        error.PoolExhausted,
         => .service_unavailable,
         else => .internal_server_error,
     };

@@ -254,10 +254,17 @@ fn ensureTable(arena: std.mem.Allocator) !void {
     try tx.commit();
 }
 
+// A migration may take longer than the app's statement_timeout (an index
+// over a big table): it runs without one. SET LOCAL ends with the
+// transaction; the step that runs alone sets it back with RESET.
+const no_statement_timeout_local_sql = "SET LOCAL statement_timeout = 0";
+const no_statement_timeout_sql = "SET statement_timeout = 0";
+
 fn applyInTransaction(arena: std.mem.Allocator, k: []const u8, sum: *const [spider.migration.checksum_len]u8, statements: []const []const u8) !Outcome {
     var tx = try pg.begin();
     defer tx.rollback();
     try tx.query(void, arena, lock_sql, .{});
+    try tx.query(void, arena, no_statement_timeout_local_sql, .{});
     if (try tx.queryOne(struct { checksum: ?[]const u8 }, arena, recorded_sql, .{k})) |row| {
         const outcome = try alreadyRecorded(k, row.checksum, sum);
         if (outcome == .baselined) {
@@ -288,6 +295,8 @@ fn applyAlone(arena: std.mem.Allocator, k: []const u8, sum: *const [spider.migra
         if (outcome == .baselined) try pg.queryOn(conn, void, arena, baseline_sql, .{ k, @as([]const u8, sum) });
         return outcome;
     }
+    try pg.queryOn(conn, void, arena, no_statement_timeout_sql, .{});
+    defer pg.queryOn(conn, void, arena, "RESET statement_timeout", .{}) catch {};
     _ = conn.exec(statement, .{}) catch |err| {
         const typed = pg.fail(conn, err);
         std.log.err("migration {s} failed: {s}", .{ k, @errorName(typed) });
@@ -589,4 +598,26 @@ test "unknownApplied: a module's and the app's keys the binary does not know, ne
         if (std.mem.eql(u8, v, "9990000011_app_newer")) found_newer = true;
     }
     try std.testing.expect(found_newer);
+}
+
+test "migrations: a step longer than the app's statement_timeout still runs" {
+    if (test_threaded == null) test_threaded = std.Io.Threaded.init(std.testing.allocator, .{});
+    try pg.init(std.testing.allocator, test_threaded.?.io(), .{ .statement_timeout_ms = 100 });
+    defer pg.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    defer cleanUp(a, "spidertest_slow", &.{"spidertest_slow_t"});
+    cleanUp(a, "spidertest_slow", &.{"spidertest_slow_t"});
+
+    const steps = [_]Step{
+        // Each takes well over 100 ms: two million rows, then an index on them.
+        .{ .module = "spidertest_slow", .name = "0001_tx", .sql = "CREATE TABLE spidertest_slow_t (id int); INSERT INTO spidertest_slow_t SELECT generate_series(1, 2000000)" },
+        .{ .module = "spidertest_slow", .name = "0002_alone", .sql = "CREATE INDEX CONCURRENTLY spidertest_slow_i ON spidertest_slow_t (id)" },
+    };
+    try std.testing.expectEqual(@as(usize, 2), try apply(a, &steps));
+
+    // The connections keep the app's limit afterwards.
+    const Setting = struct { statement_timeout: []const u8 };
+    try std.testing.expectEqualStrings("100ms", (try pg.queryOne(Setting, a, "SHOW statement_timeout", .{})).?.statement_timeout);
 }

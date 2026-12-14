@@ -320,3 +320,8 @@ test "without translations: locale() is empty and setLocale knows no language" {
     try std.testing.expectEqualStrings("", ctx.locale());
     try std.testing.expectError(error.UnknownLocale, ctx.setLocale("pt-BR"));
 }
+
+test "statusForError: a database that cannot take more work is 503, not 500" {
+    try std.testing.expectEqual(std.http.Status.service_unavailable, context_mod.statusForError(error.QueueTimeout));
+    try std.testing.expectEqual(std.http.Status.service_unavailable, context_mod.statusForError(error.PoolExhausted));
+}

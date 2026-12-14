@@ -164,6 +164,9 @@ src/core/
                       (the pg tests build it alone)
   arena_recycler.zig  arenas of closed connections, reused by new ones
                       (with Config.request_memory_retain)
+  admission.zig       whether answer() takes a request on: max_in_flight and
+                      memory pressure (memory_pressure.zig, the cgroup's
+                      usage over its limit) → 503 or no keep-alive
 src/version.zig       spider.version (= build.zig.zon, checked by version_check_tool.zig)
 src/routing/          router (trie + static map; RouteMeta), Group (defaults, use),
                       route_config.zig (the route config keys, checked at comptime)
