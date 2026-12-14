@@ -224,6 +224,7 @@ pub fn authOpts(opts: anytype) Conn.AuthOpts {
         .database = if (@hasField(T, "database")) opts.database else "postgres",
         .username = if (@hasField(T, "username")) opts.username else "postgres",
         .password = if (@hasField(T, "password")) opts.password else "postgres",
+        .startup_parameters = if (@hasField(T, "startup_parameters")) opts.startup_parameters else null,
     };
 }
 

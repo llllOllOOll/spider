@@ -1847,6 +1847,20 @@ test "Conn: application_name" {
     try t.expectString("pg_zig_test", row.get([]const u8, 0));
 }
 
+test "Conn: startup_parameters" {
+    var conn = try Conn.open(t.io, t.allocator, .{ .port = t.getTestPort() });
+    defer conn.deinit();
+    var params: std.StringHashMap([]const u8) = .init(t.allocator);
+    defer params.deinit();
+    try params.put("statement_timeout", "1234");
+    try conn.auth(t.authOpts(.{ .startup_parameters = params }));
+
+    var row = (try conn.rowUnsafe("show statement_timeout", .{})) orelse unreachable;
+    defer row.deinit() catch {};
+
+    try t.expectString("1234ms", row.get([]const u8, 0));
+}
+
 test "PG: bind strictness" {
     var c = try t.connect(.{});
     defer c.deinit();

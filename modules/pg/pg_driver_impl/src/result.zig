@@ -575,7 +575,8 @@ pub fn IteratorT(comptime fail_mode: lib.FailMode, comptime T: type) type {
         }
 
         // used internally by row.get(Iterator(T))
-        fn fromPgzRow(value: Result.State.Value, oid: i32) !Self {
+        // pub: Row.get finds it with @hasDecl, which sees only pub declarations.
+        pub fn fromPgzRow(value: Result.State.Value, oid: i32) !Self {
             const data = value.data;
             const TT = switch (@typeInfo(T)) {
                 .optional => |opt| opt.child,

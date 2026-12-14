@@ -31,6 +31,7 @@ pub fn auth(io: Io, stream: *Stream, buf: *Buffer, reader: *Reader, opts: Opts) 
         const startup_message = proto.StartupMessage{
             .username = opts.username,
             .application_name = opts.application_name,
+            .params = opts.startup_parameters,
             .database = opts.database orelse opts.username,
         };
 
