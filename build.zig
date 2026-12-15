@@ -10,7 +10,6 @@ const std = @import("std");
 const IoBackend = enum { threaded, zio };
 /// The HTTP server under `Server.listen()`: std's (`core/app.zig`'s
 /// handleConnection) or Dragonfly (`modules/dragonfly`, `core/dragonfly_server.zig`).
-const HttpServer = enum { std, dragonfly };
 /// zio's event loop on Linux (`-Dzio_linux_backend`); other systems keep zio's own.
 const ZioLinuxBackend = enum { epoll, io_uring, auto };
 /// How zio shares tasks among its threads (`-Dzio_scheduling`): moved to
@@ -407,22 +406,15 @@ pub fn build(b: *std.Build) void {
         "I/O backend for Server.listen(): zio (default, fibers on an event loop) or threaded (one thread per connection)",
     ) orelse .zio;
 
-    const http_server = b.option(
-        HttpServer,
-        "server",
-        "The HTTP server under Server.listen(): std (default) or dragonfly (modules/dragonfly)",
-    ) orelse .std;
-
     const zio_scheduling = b.option(
         ZioScheduling,
         "zio_scheduling",
-        "How zio shares tasks among threads: work_stealing (default) or pinned (a task stays on its thread; with -Dserver=dragonfly, one worker per thread)",
+        "How zio shares tasks among threads: work_stealing (default) or pinned (a task stays on its thread, and the server runs one worker per thread)",
     ) orelse .work_stealing;
 
     const build_options = b.addOptions();
     build_options.addOption(IoBackend, "io_backend", io_backend);
     build_options.addOption(ZioScheduling, "zio_scheduling", zio_scheduling);
-    build_options.addOption(HttpServer, "server", http_server);
     // Whether spider.pg is part of this build (module migrations need it).
     build_options.addOption(bool, "pg", with_pg);
     const templates = b.option(

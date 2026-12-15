@@ -1,6 +1,6 @@
-//! Internal: Spider served by Dragonfly (`-Dserver=dragonfly`). Dragonfly
+//! Internal: Spider served by Dragonfly, its HTTP server. Dragonfly
 //! reads the requests and writes the responses; Spider answers each one
-//! with the lifecycle the std server uses too (`app.answer`): static
+//! with the request lifecycle (`app.answer`): static
 //! files, the dev reload, the origin check, the route and its middleware
 //! chain. An SSE stream is a response Dragonfly frames, sent piece by piece
 //! (`Ctx._stream_out`). A handler that speaks on the connection itself
@@ -19,7 +19,7 @@ const Response = dragonfly.handler.Response;
 /// Serves `site` on `listener` until the server shuts down. The listener
 /// is the server's from then on: it closes it. A connection a handler
 /// takes over (WebSocket, a stream route) goes to `watchdog`, which bounds its
-/// writes as the std server's connections are bounded.
+/// writes.
 pub fn run(site: app.Site, watchdog: *Watchdog, listener: std.Io.net.Server, placing: Placing) !void {
     var adapter: Adapter = .{ .site = site, .watchdog = watchdog };
     const config = dragonfly.limits.validate(configOf(site.config)) catch |err| {
@@ -88,8 +88,8 @@ const Adapter = struct {
         for (request.fields) |field| try app.addHeader(&headers, arena, field.name, field.value);
         const request_id = app.makeRequestId(site.io, arena, headers);
 
-        // 100-continue is Dragonfly's; any other expectation is refused, as
-        // the std server does.
+        // 100-continue is Dragonfly's; any other expectation is refused
+        // (RFC 9110, 10.1.1).
         if (headerValue(headers, "Expect")) |expect| {
             if (request.version == .http_1_1 and !std.ascii.eqlIgnoreCase(expect, "100-continue")) {
                 std.log.warn("rid={s} {s} {s}: unknown Expect header refused", .{ request_id, request.method, request.target });
@@ -139,7 +139,7 @@ const Adapter = struct {
     }
 };
 
-/// The whole body, read before the handler runs, as the std server does.
+/// The whole body, read before the handler runs.
 /// Dragonfly refuses a body past `max_body_bytes` (413).
 fn readBody(request: *Request, headers: std.StringHashMapUnmanaged([]const u8)) !?[]const u8 {
     var body: std.ArrayList(u8) = .empty;

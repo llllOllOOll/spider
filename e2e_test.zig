@@ -1020,6 +1020,26 @@ test "deadline: a body that stops arriving gets 400 and the connection closed" {
     try std.testing.expect(std.mem.startsWith(u8, r.bytes, "HTTP/1.1 400"));
 }
 
+test "head size: a 5 KB cookie is answered, a head past the limit gets 431 instead of a reset" {
+    var env = TestEnv.init();
+    defer env.deinit();
+    const io = env.io();
+    const a = env.arena.allocator();
+    const cookie: [5 * 1024]u8 = @splat('c');
+    const fits = try connectTo(io, try deadlineAppPort(io));
+    defer fits.close(io);
+    try send(io, fits, try std.fmt.allocPrint(a, "GET /fast HTTP/1.1\r\nHost: x\r\nCookie: s={s}\r\nConnection: close\r\n\r\n", .{cookie}));
+    const answered = try readUntilClose(io, a, fits);
+    try std.testing.expect(std.mem.startsWith(u8, answered.bytes, "HTTP/1.1 200"));
+
+    const huge: [64 * 1024]u8 = @splat('c');
+    const too_big = try connectTo(io, try deadlineAppPort(io));
+    defer too_big.close(io);
+    try send(io, too_big, try std.fmt.allocPrint(a, "GET /fast HTTP/1.1\r\nHost: x\r\nCookie: s={s}\r\n\r\n", .{huge}));
+    const refused = try readUntilClose(io, a, too_big);
+    try std.testing.expect(std.mem.startsWith(u8, refused.bytes, "HTTP/1.1 431"));
+}
+
 test "body limit: a declared body over max_body_bytes gets 413 before it is read" {
     var env = TestEnv.init();
     defer env.deinit();

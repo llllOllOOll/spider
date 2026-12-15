@@ -1,6 +1,6 @@
 # 0002. Dragonfly is an opt-in HTTP server; the std server stays the default
 
-- **Status:** Accepted
+- **Status:** Superseded by [0003](0003-dragonfly-only-server.md)
 - **Date:** 2026-12-13
 - **Applies to:** Spider 0.14
 

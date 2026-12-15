@@ -19,4 +19,5 @@ for whoever works on Spider or wants to know why it is the way it is.
 | # | Decision | Status |
 |---|---|---|
 | [0001](0001-io-backend.md) | zio is the default I/O backend | Proposed |
-| [0002](0002-dragonfly-opt-in-server.md) | Dragonfly is an opt-in HTTP server; the std server stays the default | Accepted |
+| [0002](0002-dragonfly-opt-in-server.md) | Dragonfly is an opt-in HTTP server; the std server stays the default | Superseded by 0003 |
+| [0003](0003-dragonfly-only-server.md) | Dragonfly is Spider's only HTTP server | Accepted |

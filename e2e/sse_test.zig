@@ -422,8 +422,7 @@ test "sse: an event emitted from a thread outside the server reaches the client,
     try std.testing.expectEqualStrings("hello", res.body);
 }
 
-test "sse: a server that frames the stream itself sends it in chunks and ends the body before closing" {
-    if (@import("spider_build_options").server != .dragonfly) return error.SkipZigTest;
+test "sse: the server frames the stream itself, sends it in chunks and ends the body before closing" {
     try ensureStarted();
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
     defer threaded.deinit();

@@ -1,6 +1,7 @@
 //! The server: `spider.app(.{})` builds one, the route methods fill it, and
-//! `listen()` runs it. Also here: the request lifecycle (handleConnection),
-//! the accept loops of both io backends, and the route listing.
+//! `listen()` runs it on Dragonfly (dragonfly_server.zig) over either io
+//! backend. Also here: the request lifecycle (`answer`) and the route
+//! listing.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -49,10 +50,6 @@ const websocket = @import("../ws/websocket.zig");
 const dragonfly_server = @import("dragonfly_server.zig");
 const cancel_signal = @import("cancel_signal.zig");
 const Watchdog = @import("watchdog.zig").Watchdog;
-const timed_stream = @import("timed_stream.zig");
-const TimedReader = timed_stream.TimedReader;
-const TimedWriter = timed_stream.TimedWriter;
-const ArenaRecycler = @import("arena_recycler.zig").ArenaRecycler;
 const admission_mod = @import("admission.zig");
 const Admission = admission_mod.Admission;
 const handler_mod = @import("handler.zig");
@@ -141,153 +138,6 @@ fn collectMiddlewares(
     return list.items;
 }
 
-const WorkerCtx = struct {
-    io: Io,
-    gpa: std.mem.Allocator,
-    listener: *Io.net.Server,
-    router: *Router,
-    static_config: StaticConfig,
-    views_index: ?*const views_mod.ViewsIndex,
-    config: Config,
-    error_handler: ?ErrorHandler,
-    _db: ?*const Database,
-    decorations: ?*const anyopaque,
-    ws_route_hubs: []const WsRouteHub,
-    sse_hub: ?*Hub,
-    global_middlewares: []const MiddlewareFn,
-    path_middlewares: []const PathMiddlewareEntry,
-    watchdog: *Watchdog,
-    arenas: *ArenaRecycler,
-    admission: *Admission,
-};
-
-const ConnCtx = struct {
-    stream: Io.net.Stream,
-    io: Io,
-    gpa: std.mem.Allocator,
-    router: *Router,
-    static_config: StaticConfig,
-    views_index: ?*const views_mod.ViewsIndex,
-    config: Config,
-    error_handler: ?ErrorHandler,
-    _db: ?*const Database,
-    decorations: ?*const anyopaque,
-    ws_route_hubs: []const WsRouteHub,
-    sse_hub: ?*Hub,
-    global_middlewares: []const MiddlewareFn,
-    path_middlewares: []const PathMiddlewareEntry,
-    watchdog: *Watchdog,
-    arenas: *ArenaRecycler,
-    admission: *Admission,
-};
-
-/// When a refused connection was last logged (awake clock, seconds): one
-/// line a second at most, however many are refused.
-var refused_logged_at: std.atomic.Value(i64) = .init(0);
-
-fn logRefusedConnection(io: Io, err: anyerror) void {
-    const now: i64 = @intCast(@divTrunc(Io.Timestamp.now(io, .awake).nanoseconds, std.time.ns_per_s));
-    const last = refused_logged_at.load(.monotonic);
-    if (now == last or refused_logged_at.cmpxchgStrong(last, now, .monotonic, .monotonic) != null) return;
-    if (err == error.ConcurrencyUnavailable) {
-        std.log.warn("overload: closing new connections, every thread is busy (max_threads)", .{});
-    } else {
-        std.log.err("worker concurrent error: {s}", .{@errorName(err)});
-    }
-}
-
-fn workerLoop(wctx: WorkerCtx) void {
-    var group: std.Io.Group = .init;
-    var failures: u32 = 0;
-
-    while (true) {
-        const stream = wctx.listener.accept(wctx.io) catch |err| switch (err) {
-            // Shutdown: the only way out. Any other accept error leaves the
-            // listener usable, and leaving the loop used to stop the server
-            // for good while the process stayed up (one EMFILE burst was
-            // enough on zio, which has a single accept loop).
-            error.Canceled, error.SocketNotListening => break,
-            error.ConnectionAborted, error.WouldBlock => continue,
-            else => {
-                failures += 1;
-                if (failures == 1 or failures % 100 == 0) {
-                    std.log.warn("accept failed ({s}, {d} in a row); still serving, retrying", .{ @errorName(err), failures });
-                }
-                // Out of descriptors/memory tends to last a moment: back off
-                // (10 ms doubling to 1 s) instead of spinning on it, while the
-                // connection deadlines free descriptors.
-                const backoff_ms: i64 = @min(1000, @as(i64, 10) << @intCast(@min(failures - 1, 7)));
-                std.Io.sleep(wctx.io, .fromMilliseconds(backoff_ms), .awake) catch break;
-                continue;
-            },
-        };
-        if (failures > 0) {
-            std.log.info("accept recovered after {d} failed attempts", .{failures});
-            failures = 0;
-        }
-
-        group.concurrent(wctx.io, handleConnection, .{ConnCtx{
-            .stream = stream,
-            .io = wctx.io,
-            .gpa = wctx.gpa,
-            .router = wctx.router,
-            .static_config = wctx.static_config,
-            .views_index = wctx.views_index,
-            .config = wctx.config,
-            .error_handler = wctx.error_handler,
-            ._db = wctx._db,
-            .decorations = wctx.decorations,
-            .ws_route_hubs = wctx.ws_route_hubs,
-            .sse_hub = wctx.sse_hub,
-            .global_middlewares = wctx.global_middlewares,
-            .path_middlewares = wctx.path_middlewares,
-            .watchdog = wctx.watchdog,
-            .arenas = wctx.arenas,
-            .admission = wctx.admission,
-        }}) catch |err| {
-            // At Config.max_threads (threaded backend) the connection is
-            // closed: the server keeps its memory bounded.
-            logRefusedConnection(wctx.io, err);
-            stream.close(wctx.io);
-        };
-    }
-
-    group.await(wctx.io) catch {}; // canceled at shutdown: nothing left to report
-}
-
-const Expectation = enum { none, @"continue", unknown };
-
-/// What the request's Expect header asks for (RFC 9110, 10.1.1), taken off
-/// the head: std.http asserts that it was handled before the body is read,
-/// and its respond() fails on a value it does not know. Must run before
-/// anything reads the body or responds. An HTTP/1.0 client's is ignored.
-fn takeExpectation(head: *std.http.Server.Request.Head) Expectation {
-    const value = head.expect orelse return .none;
-    head.expect = null;
-    if (head.version == .@"HTTP/1.0") return .none;
-    return if (std.ascii.eqlIgnoreCase(value, "100-continue")) .@"continue" else .unknown;
-}
-
-fn sendContinue(out: *Io.Writer) !void {
-    try out.writeAll("HTTP/1.1 100 Continue\r\n\r\n");
-    try out.flush();
-}
-
-/// The body reader of a request that frames a body (Content-Length or
-/// chunked), whatever its method. std.http reads none for GET, DELETE or
-/// OPTIONS; a DELETE with a JSON body is allowed (RFC 9110), and its bytes
-/// must be read, or the next request on the connection would start inside
-/// them. The Expect header was taken off the head (takeExpectation).
-fn bodyReaderOf(request: *std.http.Server.Request, buffer: []u8) *std.Io.Reader {
-    if (request.head.method.requestHasBody()) return request.readerExpectNone(buffer);
-    std.debug.assert(request.head.expect == null);
-    // As readerExpectNone does: reading the body may overwrite the head's
-    // strings (the caller restores the target from its arena copy).
-    request.head.target = undefined;
-    if (request.head.content_type) |*v| v.* = undefined;
-    return request.server.reader.bodyReader(buffer, request.head.transfer_encoding, request.head.content_length);
-}
-
 fn routeFor(router: *Router, method: std.http.Method, path: []const u8, arena: std.mem.Allocator) !?@import("../routing/router.zig").MatchResult {
     if (try router.match(method, path, arena)) |m| return m;
     if (method == .HEAD) return router.match(.GET, path, arena);
@@ -352,7 +202,7 @@ test "isSaneRequestId" {
 
 // Incoming X-Request-Id when it looks sane (e.g. set by a reverse proxy, so
 // its log lines and ours share one id), otherwise 16 random hex chars.
-// internal: shared by the servers in this folder.
+// internal: used by the server in this folder.
 pub fn makeRequestId(io: Io, arena: std.mem.Allocator, headers: std.StringHashMapUnmanaged([]const u8)) []const u8 {
     var it = headers.iterator();
     while (it.next()) |e| {
@@ -369,10 +219,6 @@ pub fn makeRequestId(io: Io, arena: std.mem.Allocator, headers: std.StringHashMa
 
 /// A failed write to the client is almost always the client going away
 /// (closed tab, navigation, timeout) — debug level, not an error.
-fn logRespondError(err: anyerror, rid: []const u8, method: []const u8, path: []const u8) void {
-    std.log.debug("rid={s} {s} {s}: response not delivered ({s}); client likely disconnected", .{ rid, method, path, @errorName(err) });
-}
-
 /// Turns an error from the chain into a Response: the app's onError when
 /// set, otherwise statusForError() + detail (JSON for fetch callers).
 fn respondToError(error_handler: ?ErrorHandler, c: *Ctx, err: anyerror) Response {
@@ -395,46 +241,11 @@ fn respondToError(error_handler: ?ErrorHandler, c: *Ctx, err: anyerror) Response
     return c.text(message, .{ .status = status }) catch Response{ .status = status, .body = message, .content_type = "text/plain" };
 }
 
-/// Reads exactly `len` body bytes, re-arming the body deadline after every
-/// read that makes progress: it bounds silence, not total upload time.
-fn readBody(r: *Io.Reader, arena: std.mem.Allocator, len: u64, watch: *Watchdog.Entry, timeout_ms: u32) ![]u8 {
-    const buf = try arena.alloc(u8, @intCast(len));
-    var got: usize = 0;
-    while (got < buf.len) {
-        watch.arm(timeout_ms);
-        const avail = try r.peekGreedy(1);
-        const n = @min(avail.len, buf.len - got);
-        @memcpy(buf[got..][0..n], avail[0..n]);
-        r.toss(n);
-        got += n;
-    }
-    watch.disarm();
-    return buf;
-}
-
-/// Reads a chunked body to its end, with the same deadline as `readBody`.
-/// `max` bytes at most (0: no limit): a longer body is error.PayloadTooLarge.
-fn readChunkedBody(r: *Io.Reader, arena: std.mem.Allocator, max: u64, watch: *Watchdog.Entry, timeout_ms: u32) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    while (true) {
-        watch.arm(timeout_ms);
-        const avail = r.peekGreedy(1) catch |err| switch (err) {
-            error.EndOfStream => break,
-            else => return err,
-        };
-        if (max != 0 and out.items.len + avail.len > max) return error.PayloadTooLarge;
-        try out.appendSlice(arena, avail);
-        r.toss(avail.len);
-    }
-    watch.disarm();
-    return out.items;
-}
-
 // Adds a request header to `headers`. A header may come on several
 // lines (two Cookie lines, an X-Forwarded-For per proxy): they are one
 // list, joined in the order received. Names are the same in any letter
 // case. `name` and `value` must live as long as the map.
-// internal: shared by the servers in this folder.
+// internal: used by the server in this folder.
 pub fn addHeader(headers: *std.StringHashMapUnmanaged([]const u8), arena: std.mem.Allocator, name: []const u8, value: []const u8) !void {
     var it = headers.iterator();
     const earlier = while (it.next()) |entry| {
@@ -456,197 +267,9 @@ fn headerIgnoreCase(headers: std.StringHashMapUnmanaged([]const u8), name: []con
     return null;
 }
 
-fn handleConnection(ctx: ConnCtx) error{Canceled}!void {
-    timed_stream.markServing();
-    defer ctx.stream.close(ctx.io);
-    // Registered after the close defer, so it is unregistered before the
-    // socket is closed (see watchdog.zig on fd reuse).
-    var watch: Watchdog.Entry = .{ .fd = ctx.stream.socket.handle };
-    ctx.watchdog.add(&watch);
-    defer ctx.watchdog.remove(&watch);
-
-    // A warm arena from a connection that closed, when there is one; it
-    // goes back for the next connection when this one closes.
-    var req_arena = ctx.arenas.take(ctx.gpa);
-    defer ctx.arenas.give(req_arena, ctx.config.request_memory_retain);
-
-    const site = siteOf(ctx);
-    var read_buf: [4096]u8 = undefined;
-    var write_buf: [4096]u8 = undefined;
-
-    var stream_reader = TimedReader.init(ctx.stream, ctx.io, &watch, &read_buf);
-    var stream_writer = TimedWriter.init(ctx.stream, ctx.io, &watch, &write_buf);
-
-    var http = std.http.Server.init(
-        &stream_reader.interface,
-        &stream_writer.interface,
-    );
-
-    while (true) {
-        // What a request used stays with the connection for the next one,
-        // up to Config.request_memory_retain: the memory is not handed back
-        // to the system and asked for again on every request.
-        _ = req_arena.reset(.{ .retain_with_limit = ctx.config.request_memory_retain });
-        const arena = req_arena.allocator();
-
-        // Idle until the next request starts (keep-alive, or the first one),
-        // then a separate, shorter budget for the rest of the head. No
-        // deadline while the handler runs (SSE/WebSocket streams live there).
-        watch.arm(ctx.config.keepalive_timeout_ms);
-        stream_reader.interface.fill(1) catch break;
-        watch.arm(ctx.config.header_timeout_ms);
-        var request = http.receiveHead() catch break;
-        watch.disarm();
-
-        // The head (target, header names and values) lives in the
-        // connection's read buffer, which reading the body reuses: a body
-        // larger than that buffer overwrote them, so the route stopped
-        // matching and headers read back body bytes. Copy them into the
-        // request arena before anything reads the body.
-        const target = arena.dupe(u8, request.head.target) catch break;
-        request.head.target = target;
-        const path = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
-
-        var headers_map: std.StringHashMapUnmanaged([]const u8) = .{};
-        {
-            var hdr_iter = request.iterateHeaders();
-            while (hdr_iter.next()) |h| {
-                const name = arena.dupe(u8, h.name) catch |err| {
-                    std.log.err("{s} {s}: dropped header {s} ({s})", .{ @tagName(request.head.method), path, h.name, @errorName(err) });
-                    continue;
-                };
-                const value = arena.dupe(u8, h.value) catch |err| {
-                    std.log.err("{s} {s}: dropped header {s} ({s})", .{ @tagName(request.head.method), path, h.name, @errorName(err) });
-                    continue;
-                };
-                addHeader(&headers_map, arena, name, value) catch |err| {
-                    std.log.err("{s} {s}: dropped header {s} ({s})", .{ @tagName(request.head.method), path, h.name, @errorName(err) });
-                };
-            }
-        }
-        const request_id = makeRequestId(ctx.io, arena, headers_map);
-        const method_name = @tagName(request.head.method);
-
-        // respond() asserts that a method with a body came with a length or
-        // chunked when the connection is kept (std.http discardBody), which
-        // reading the head does not check. Such a request (a bare POST) is
-        // answered, whatever the answer, and its connection closed.
-        if (request.head.method.requestHasBody() and request.head.transfer_encoding == .none and request.head.content_length == null)
-            request.head.keep_alive = false;
-
-        const expectation = takeExpectation(&request.head);
-        if (expectation == .unknown) {
-            std.log.warn("rid={s} {s} {s}: unknown Expect header refused", .{ request_id, method_name, path });
-            request.respond("Expectation Failed", .{
-                .status = .expectation_failed,
-                .extra_headers = &.{ .{ .name = "content-type", .value = "text/plain" }, .{ .name = "X-Request-Id", .value = request_id } },
-                .keep_alive = false,
-            }) catch |werr| logRespondError(werr, request_id, method_name, path);
-            break;
-        }
-
-        // Checked before the body is read: the Content-Length alone would
-        // otherwise size the allocation (a declared 4 GB body used to be
-        // allocated as such).
-        if ((request.head.content_length orelse 0) > ctx.config.max_body_bytes) {
-            std.log.warn("rid={s} {s} {s}: request body of {d} bytes over max_body_bytes ({d})", .{ request_id, method_name, path, request.head.content_length.?, ctx.config.max_body_bytes });
-            request.respond("Payload Too Large", .{
-                .status = .payload_too_large,
-                .extra_headers = &.{ .{ .name = "content-type", .value = "text/plain" }, .{ .name = "X-Request-Id", .value = request_id } },
-                .keep_alive = false,
-            }) catch |werr| logRespondError(werr, request_id, method_name, path);
-            break;
-        }
-
-        // The client holds its body until it is asked for it.
-        if (expectation == .@"continue" and (request.head.transfer_encoding == .chunked or (request.head.content_length orelse 0) > 0)) {
-            watch.armWrite(ctx.config.stream_write_timeout_ms);
-            sendContinue(&stream_writer.interface) catch |werr| {
-                logRespondError(werr, request_id, method_name, path);
-                break;
-            };
-            watch.disarm();
-        }
-
-        var body_error: ?anyerror = null;
-        const body: ?[]const u8 = blk: {
-            // A body of unknown length, sent in chunks: read to its end,
-            // up to max_body_bytes (there is no length to refuse upfront).
-            if (request.head.transfer_encoding == .chunked) {
-                var body_io_buf: [4096]u8 = undefined;
-                const body_reader = bodyReaderOf(&request, &body_io_buf);
-                request.head.target = target;
-                const chunked = readChunkedBody(body_reader, arena, ctx.config.max_body_bytes, &watch, ctx.config.body_timeout_ms) catch |err| {
-                    body_error = err;
-                    break :blk null;
-                };
-                break :blk if (chunked.len == 0) null else chunked;
-            }
-            const cl = request.head.content_length orelse break :blk null;
-            if (cl == 0) break :blk null;
-            var body_io_buf: [4096]u8 = undefined;
-            const body_reader = bodyReaderOf(&request, &body_io_buf);
-            // readerExpectNone invalidates the head strings; target is the
-            // arena copy above (Ctx.query/getPath read it).
-            request.head.target = target;
-            break :blk readBody(body_reader, arena, cl, &watch, ctx.config.body_timeout_ms) catch |err| {
-                body_error = err;
-                break :blk null;
-            };
-        };
-        if (body_error) |err| if (err == error.PayloadTooLarge) {
-            std.log.warn("rid={s} {s} {s}: chunked request body over max_body_bytes ({d})", .{ request_id, method_name, path, ctx.config.max_body_bytes });
-            request.respond("Payload Too Large", .{
-                .status = .payload_too_large,
-                .extra_headers = &.{ .{ .name = "content-type", .value = "text/plain" }, .{ .name = "X-Request-Id", .value = request_id } },
-                .keep_alive = false,
-            }) catch |werr| logRespondError(werr, request_id, method_name, path);
-            break;
-        };
-        // A body that couldn't be read (client stalled/disconnected mid-upload,
-        // OOM) used to reach the handler as "no body" and surface as a
-        // misleading error.BodyEmpty. Answer 400 here instead, log the real
-        // cause, and drop the connection: the stream position is unknown.
-        if (body_error) |err| {
-            std.log.warn("rid={s} {s} {s}: could not read request body ({d} bytes): {s}", .{ request_id, method_name, path, request.head.content_length orelse 0, @errorName(err) });
-            request.respond("Could not read request body", .{
-                .status = .bad_request,
-                .extra_headers = &.{ .{ .name = "content-type", .value = "text/plain" }, .{ .name = "X-Request-Id", .value = request_id } },
-                .keep_alive = false,
-            }) catch |werr| logRespondError(werr, request_id, method_name, path);
-            break;
-        }
-
-        var incoming: Incoming = .{
-            .request = request,
-            .target = target,
-            .path = path,
-            .headers = headers_map,
-            .body = body,
-            .request_id = request_id,
-            .stream = ctx.stream,
-            .watch = &watch,
-        };
-        switch (answer(site, arena, &incoming)) {
-            .taken => break,
-            .respond => |reply| {
-                request.respond(reply.body, .{
-                    .status = reply.status,
-                    .extra_headers = reply.headers,
-                    .keep_alive = !reply.close,
-                }) catch |err| {
-                    logRespondError(err, request_id, method_name, path);
-                    break;
-                };
-                if (reply.close or !request.head.keep_alive) break;
-            },
-        }
-    }
-}
-
-// What serves the routes, whatever server reads the requests: one per
-// connection (the std server) or per server (Dragonfly).
-// internal: built by the servers in this folder.
+// What serves the routes: built once by listen(), read by the server
+// for every request.
+// internal: built by listen() for the server in this folder.
 pub const Site = struct {
     io: Io,
     gpa: std.mem.Allocator,
@@ -664,29 +287,8 @@ pub const Site = struct {
     admission: *Admission,
 };
 
-// The site of a worker or a connection, which name the same fields.
-// internal: shared by the servers in this folder.
-pub fn siteOf(ctx: anytype) Site {
-    return .{
-        .io = ctx.io,
-        .gpa = ctx.gpa,
-        .router = ctx.router,
-        .static_config = ctx.static_config,
-        .views_index = ctx.views_index,
-        .config = ctx.config,
-        .error_handler = ctx.error_handler,
-        ._db = ctx._db,
-        .decorations = ctx.decorations,
-        .ws_route_hubs = ctx.ws_route_hubs,
-        .sse_hub = ctx.sse_hub,
-        .global_middlewares = ctx.global_middlewares,
-        .path_middlewares = ctx.path_middlewares,
-        .admission = ctx.admission,
-    };
-}
-
 // A request whose head and body were read, as `answer` takes it.
-// internal: filled by the servers in this folder.
+// internal: filled by the server in this folder.
 pub const Incoming = struct {
     /// The head for `Ctx.request` (method and target).
     request: std.http.Server.Request,
@@ -717,7 +319,7 @@ pub const Incoming = struct {
 };
 
 // How a request is answered.
-// internal: written by the servers in this folder.
+// internal: written by the server in this folder.
 pub const Reply = union(enum) {
     /// A response to write; `close` when the connection closes after it.
     respond: struct {
@@ -733,7 +335,7 @@ pub const Reply = union(enum) {
 
 // Answers a request that was read: static files, the dev reload, the
 // origin check, then the route and its middleware chain.
-// internal: the request lifecycle both servers share.
+// internal: the request lifecycle, for the server in this folder.
 pub fn answer(site: Site, arena: std.mem.Allocator, in: *Incoming) Reply {
     var slot = site.admission.enter(site.io);
     if (slot.refused != null) {
@@ -2556,9 +2158,8 @@ pub fn Server(comptime T: type) type {
             try out.interface.flush();
         }
 
-        /// The `threaded` backend (`-Dio_backend=threaded`). One `Io.Threaded` pool shared by every worker
-        /// thread; each of the `cpu_count` threads below runs its own
-        /// `accept()` loop directly against the listener socket.
+        /// The `threaded` backend (`-Dio_backend=threaded`): Dragonfly on
+        /// one `Io.Threaded` pool.
         fn listenThreaded(self: *Self, options: ListenOptions) !void {
             const where = listen_port.resolve(options.host orelse self.config.host, options.port, self.config.port);
             const port = where.port;
@@ -2598,61 +2199,16 @@ pub fn Server(comptime T: type) type {
                 entry.thread = std.Thread.spawn(.{}, intervalLoop, .{entry}) catch continue;
             }
 
-            const cpu_count = @max(1, self.config.workers orelse (std.Thread.getCpuCount() catch 2));
-            var arenas: ArenaRecycler = .init(cpu_count);
-            defer arenas.deinit();
             var admission: Admission = .init(self.config);
-
-            const threads = try gpa.alloc(std.Thread, cpu_count);
-            defer gpa.free(threads);
-
-            const views_idx_ptr: ?*const views_mod.ViewsIndex = if (self.views_index) |*idx| idx else null;
-
-            const worker_ctx = WorkerCtx{
-                .io = io,
-                .gpa = gpa,
-                .listener = &listener,
-                .router = &self.router,
-                .static_config = self.static_config,
-                .views_index = views_idx_ptr,
-                .config = self.config,
-                .error_handler = self.error_handler,
-                ._db = if (self._db) |*d| @as(*const Database, d) else null,
-                .decorations = if (@sizeOf(T) == 0) null else @as(*const anyopaque, @ptrCast(&self.decorations)),
-                .ws_route_hubs = self.ws_route_hubs.items,
-                .sse_hub = if (self.sse_hub) |*h| h else null,
-                .global_middlewares = self.global_middlewares.items,
-                .path_middlewares = self.path_middlewares[0..self.path_middleware_count],
-                .watchdog = &watchdog,
-                .arenas = &arenas,
-                .admission = &admission,
-            };
-
-            if (comptime build_options.server == .dragonfly) {
-                // Dragonfly cancels; in a test binary the runner's Io would
-                // otherwise put back the default action of its signal.
-                cancel_signal.keepAfterTestRunner();
-                listener_ours = false;
-                return dragonfly_server.run(siteOf(worker_ctx), worker_ctx.watchdog, listener, .{});
-            }
-
-            for (threads) |*t| {
-                t.* = std.Thread.spawn(.{}, workerLoop, .{worker_ctx}) catch |err| {
-                    std.log.err("failed to spawn worker thread: {s}", .{@errorName(err)});
-                    continue;
-                };
-            }
-
-            for (threads) |t| t.join();
+            // Dragonfly cancels; in a test binary the runner's Io would
+            // otherwise put back the default action of its signal.
+            cancel_signal.keepAfterTestRunner();
+            listener_ours = false;
+            return dragonfly_server.run(self.site(io, gpa, &admission), &watchdog, listener, .{});
         }
 
-        /// The default backend (`zio`). `zio.Runtime` manages
-        /// its own N executors internally, so unlike `listenThreaded` this
-        /// does not spawn cpu_count raw OS threads each doing their own
-        /// accept() — a single `workerLoop` call is enough: its
-        /// `group.concurrent()` call (unchanged, shared with the threaded
-        /// backend) is what the runtime actually distributes across
-        /// executors.
+        /// The default backend (`zio`): Dragonfly on a `zio.Runtime`, which
+        /// shares the connections among its executors.
         fn listenZio(self: *Self, options: ListenOptions) !void {
             const zio = @import("zio");
 
@@ -2685,8 +2241,6 @@ pub fn Server(comptime T: type) type {
             defer removeSocketFile(io, options);
             logListening(options, host, port, " (io_backend=zio)");
 
-            var arenas: ArenaRecycler = .init(std.Thread.getCpuCount() catch 2);
-            defer arenas.deinit();
             var admission: Admission = .init(self.config);
 
             var watchdog: Watchdog = .{};
@@ -2698,15 +2252,27 @@ pub fn Server(comptime T: type) type {
                 entry.thread = std.Thread.spawn(.{}, intervalLoop, .{entry}) catch continue;
             }
 
-            const views_idx_ptr: ?*const views_mod.ViewsIndex = if (self.views_index) |*idx| idx else null;
+            // Dragonfly cancels; in a test binary the runner's Io would
+            // otherwise put back the default action of its signal.
+            cancel_signal.keepAfterTestRunner();
+            listener_ours = false;
+            // Pinned, each worker keeps to one of zio's threads.
+            const placing: dragonfly_server.Placing = if (comptime build_options.zio_scheduling == .pinned) placed: {
+                const zio_placement = @import("zio_placement.zig");
+                break :placed .{ .placement = zio_placement.placement(), .workers = zio_placement.threads(rt) };
+            } else .{};
+            return dragonfly_server.run(self.site(io, gpa, &admission), &watchdog, listener, placing);
+        }
 
-            const worker_ctx = WorkerCtx{
+        // What the server answers with: the routes, middlewares and
+        // settings registered on this Server.
+        fn site(self: *Self, io: Io, gpa: std.mem.Allocator, admission: *Admission) Site {
+            return .{
                 .io = io,
                 .gpa = gpa,
-                .listener = &listener,
                 .router = &self.router,
                 .static_config = self.static_config,
-                .views_index = views_idx_ptr,
+                .views_index = if (self.views_index) |*idx| idx else null,
                 .config = self.config,
                 .error_handler = self.error_handler,
                 ._db = if (self._db) |*d| @as(*const Database, d) else null,
@@ -2715,24 +2281,8 @@ pub fn Server(comptime T: type) type {
                 .sse_hub = if (self.sse_hub) |*h| h else null,
                 .global_middlewares = self.global_middlewares.items,
                 .path_middlewares = self.path_middlewares[0..self.path_middleware_count],
-                .watchdog = &watchdog,
-                .arenas = &arenas,
-                .admission = &admission,
+                .admission = admission,
             };
-
-            if (comptime build_options.server == .dragonfly) {
-                // Dragonfly cancels; in a test binary the runner's Io would
-                // otherwise put back the default action of its signal.
-                cancel_signal.keepAfterTestRunner();
-                listener_ours = false;
-                // Pinned, each worker keeps to one of zio's threads.
-                const placing: dragonfly_server.Placing = if (comptime build_options.zio_scheduling == .pinned) placed: {
-                    const zio_placement = @import("zio_placement.zig");
-                    break :placed .{ .placement = zio_placement.placement(), .workers = zio_placement.threads(rt) };
-                } else .{};
-                return dragonfly_server.run(siteOf(worker_ctx), worker_ctx.watchdog, listener, placing);
-            }
-            workerLoop(worker_ctx);
         }
     };
 }

@@ -74,26 +74,22 @@ jobs:
           test -f "$RUNNER_TEMP/books-win/bin/books.exe"
 
   e2e:
-    name: End to end (${{ matrix.io_backend }}, ${{ matrix.server }}${{ matrix.scheduling && format(', {0}', matrix.scheduling) || '' }})
+    name: End to end (${{ matrix.io_backend }}${{ matrix.scheduling && format(', {0}', matrix.scheduling) || '' }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         io_backend: [threaded, zio]
-        server: [std]
-        # Dragonfly, the opt-in server (docs/adr/0002-dragonfly-opt-in-server.md):
-        # on both backends, and with a worker per zio thread.
+        # And with a worker per zio thread.
         include:
-          - { io_backend: threaded, server: dragonfly }
-          - { io_backend: zio, server: dragonfly }
-          - { io_backend: zio, server: dragonfly, scheduling: pinned }
+          - { io_backend: zio, scheduling: pinned }
     steps:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
       - name: A real listening server
-        run: zig build test-e2e -Dio_backend=${{ matrix.io_backend }} -Dserver=${{ matrix.server }} ${{ matrix.scheduling && format('-Dzio_scheduling={0}', matrix.scheduling) || '' }}
+        run: zig build test-e2e -Dio_backend=${{ matrix.io_backend }} ${{ matrix.scheduling && format('-Dzio_scheduling={0}', matrix.scheduling) || '' }}
 
   pg:
     name: PostgreSQL

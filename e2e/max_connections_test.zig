@@ -1,5 +1,4 @@
-// End-to-end test for Config.max_connections with Dragonfly
-// (`-Dserver=dragonfly`): when every place holds a request being worked
+// End-to-end test for Config.max_connections: when every place holds a request being worked
 // on, a new connection is closed before it is read, and once connections
 // go the server takes new ones. (A connection idle for a second would be
 // closed to make room instead.)
@@ -64,7 +63,6 @@ fn firstBytes(io: std.Io, address: std.Io.net.IpAddress, out: []u8) !usize {
 
 test "max_connections: a connection past the ceiling is closed, and the server takes new ones once others go" {
     const options = @import("spider_build_options");
-    if (options.server != .dragonfly) return error.SkipZigTest;
     // With tasks pinned, one of the silent connections is already taken as
     // idle (and closed for the new one) about 100 ms after it opened,
     // instead of after keep_buffers_ms: not understood yet, skipped until it is.

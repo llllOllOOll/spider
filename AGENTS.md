@@ -33,7 +33,7 @@ All from the repo root.
 | Unit tests | `zig build test` | — |
 | End-to-end (real sockets) | `zig build test-e2e` | free ephemeral ports (zio, the default backend) |
 | Same, threaded backend | `zig build test-e2e -Dio_backend=threaded` | — |
-| Same, Dragonfly with a worker per thread | `zig build test-e2e -Dserver=dragonfly -Dzio_scheduling=pinned` | zio only |
+| Same, a worker per zio thread | `zig build test-e2e -Dzio_scheduling=pinned` | zio only |
 | zio integration test | `zig build test-zio-backend` | the step does not exist with `-Dio_backend=threaded` |
 | Postgres wrapper tests | `PG_HOST=127.0.0.1 PG_PORT=5435 PG_USER=postgres PG_PASSWORD=postgres PG_DB=postgres zig build test-pg` | a **disposable** Postgres (see below) |
 | SQL Server module tests | `MSSQL_HOST=127.0.0.1 MSSQL_PORT=1435 MSSQL_PASSWORD='Spider_Test_1' MSSQL_TRUST_SERVER_CERTIFICATE=true zig build test-mssql` | a **disposable** SQL Server: `docker compose -f docker-compose.mssql.yml up -d` (takes ~15 s to accept logins) |
@@ -147,9 +147,11 @@ other).
 src/spider.zig        public API (everything apps import) + test discovery block
 src/core/
   app.zig             Server(T): routes, middleware, mount (features, modules, groups)
-                      (+ check, migrate), listen(),
-                      accept loop, handleConnection (request lifecycle),
+                      (+ check, migrate), listen() (on Dragonfly),
+                      answer (request lifecycle),
                       writeRoutes (SPIDER_ROUTES / `spider routes`)
+  dragonfly_server.zig the adapter: Dragonfly reads and writes, answer()
+                      serves
   handler.zig         handler wrapping shared by Server and Group (extractors)
   context.zig         Ctx (per-request API), Response, statusForError()
   download.zig        Content-Disposition for c.download (file-name rules)
@@ -162,8 +164,6 @@ src/core/
                       listen(); modules_test.zig drives them on a Server
   migration.zig       spider.Migration, keys, the up part of a file, checksums; std only
                       (the pg tests build it alone)
-  arena_recycler.zig  arenas of closed connections, reused by new ones
-                      (with Config.request_memory_retain)
   admission.zig       whether answer() takes a request on: max_in_flight and
                       memory pressure (memory_pressure.zig, the cgroup's
                       usage over its limit) → 503 or no keep-alive
@@ -226,9 +226,10 @@ demos/                curated example apps, built by CI
 
 ## Request lifecycle (src/core/app.zig)
 
-`listen()` → one accept loop per worker (threaded) or one loop on the zio runtime →
-`handleConnection` per connection: watchdog deadlines while reading
-head/body → static files → `router.match` → middleware chain
+`listen()` → Dragonfly (`modules/dragonfly`, through `core/dragonfly_server.zig`;
+the only HTTP server, docs/adr/0003) reads the head and body under its
+deadlines and limits (16 KB head → 431, `max_body_bytes` → 413) →
+`app.answer` per request: static files → `router.match` → middleware chain
 (global `.use`, path `.useAt`, then per-route RBAC from `.{ .roles, .org_roles }`)
 → handler → on error: the app's `onError(c, err)` or `statusForError(err)` →
 response. Handlers return `!spider.Response`; errors like `error.NotFound`,
@@ -312,30 +313,29 @@ Per-request memory: `c.arena` (reset between requests on the same connection).
   byte for byte). Components and layouts compile to shared functions
   (`__f<id>`) whose scope type comes from a type function (`__S<id>`), so
   calls with the same types share one instance.
-- **io backends**: `threaded` (default; Io.Threaded, blocking sockets) and `zio`
-  (fibers, non-blocking sockets, `-Dio_backend=zio`). Anything
+- **io backends**: `zio` (default; fibers, non-blocking sockets) and `threaded`
+  (Io.Threaded, blocking sockets, `-Dio_backend=threaded`). Anything
   that writes to a socket must use the server's `Io` — a separate Io.Threaded on
   a zio socket gets EAGAIN (this is why hubs are rebound in `listen()`).
   `-Dzio_scheduling=pinned` builds zio so that a task never changes
-  thread (the default, `work_stealing`, moves them). With
-  `-Dserver=dragonfly` the server then runs one worker per zio thread and
-  each connection stays on the thread that accepted it
+  thread (the default, `work_stealing`, moves them). The server then
+  runs one worker per zio thread and each connection stays on the thread that accepted it
   (`core/zio_placement.zig`); `Config.workers` still sets the count.
 - **SSE/WS hub** (`src/ws/hub.zig`): per-slot `io_mutex` + refcount; the hub never
-  closes an fd (handleConnection owns it); a failed write `drop()`s the slot.
-  A connection is written through its socket or, on a server that frames
+  closes an fd (the server owns it); a failed write `drop()`s the slot.
+  A connection is written through its socket or, when the server frames
   the stream itself (`Ctx._stream_out`, set by the Dragonfly adapter),
   through its `Sink` (`src/ws/sink.zig`): the SSE route then never takes
   the socket, and a drop closes the sink, which ends the handler's `wait`.
   WebSocket still takes the socket.
 - **Connection deadlines**: `Config.keepalive_timeout_ms`, `header_timeout_ms`,
   `body_timeout_ms`, `stream_write_timeout_ms`; never applied while a handler runs.
-  The watchdog arms them; the connection's reads and writes wait at most
-  that long themselves (`core/timed_stream.zig`), and the watchdog's
-  shutdown backs them up. On Windows only the timed reads and writes
-  work (a shutdown wakes nothing there), so with `-Dio_backend=threaded`
-  on Windows nothing bounds a connection: std.Io.Threaded refuses a timed
-  read there. The e2e deadline tests skip that case (`deadlinesBounded`).
+  Dragonfly applies them while it reads and writes; a connection a handler
+  took over (WebSocket, a stream route) is bounded by the watchdog and
+  `core/timed_stream.zig` (a write waits at most that long, and the
+  watchdog's shutdown backs it up). Dragonfly's e2e has not run on Windows
+  or macOS yet; the e2e deadline tests skip threaded on Windows
+  (`deadlinesBounded`).
   Windows e2e: cross-compile (`-Dtarget=x86_64-windows`) and run the
   test binary on Windows next to `views/`, `public/` and `e2e/fixtures/`.
 - **`spider dev`** (`src/cli/dev.zig`, `src/modules/dev_reload.zig`): the CLI
@@ -366,7 +366,7 @@ Per-request memory: `c.arena` (reset between requests on the same connection).
 - **Markdown** (`render/zmd`): everything the author typed is escaped
   (`Formatters.escape`, `safeAddress`). A new formatter that prints
   `node.href`, `node.title` or `node.meta` must escape them.
-- **Before routing** (`handleConnection`): `max_body_bytes` (413, checked on
+- **Before routing** (Dragonfly, then `answer`): `max_body_bytes` (413, checked on
   Content-Length before reading), static files (ETag; `immutable` with `?v=`;
   304), then `origin_check` (core/origin.zig: cross-site unsafe method or WS
   upgrade → 403). `Ctx.clientIp()` uses `trusted_proxies` (core/client_ip.zig).

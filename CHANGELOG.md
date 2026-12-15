@@ -12,6 +12,15 @@ used.
 
 ### Breaking changes
 
+- **Dragonfly is Spider's only HTTP server.** `listen()` always serves
+  through `modules/dragonfly/`, on either io backend; the server that was
+  inside `src/core/app.zig` and the `-Dserver` build option are gone. A
+  `build.zig` that passes `.server = ...` to the Spider dependency must
+  drop it. Routes, middlewares, static files and `onError` are unchanged.
+  What apps notice: a request head up to 16 KB is read (it was 4 KB), and
+  a larger one is answered `431 Request Header Fields Too Large` instead
+  of the connection being closed with no answer and no log line.
+  `docs/adr/0003-dragonfly-only-server.md`.
 - **`spider.pg` gives every statement 15 seconds.** Each connection
   opens with `statement_timeout` set from `DbConfig.statement_timeout_ms`
   (`PG_STATEMENT_TIMEOUT_MS`, default 15000): Postgres cancels a longer
@@ -571,8 +580,8 @@ used.
   (0.95), instead of the process growing until it is killed. Both
   servers.
 - **`Config.max_connections` (10,000) and `Config.connections_memory_bytes`
-  (512 MiB)** set Dragonfly's connection and memory ceilings
-  (`-Dserver=dragonfly`), which were fixed at those values.
+  (512 MiB)** set Dragonfly's connection and memory ceilings, which
+  were fixed at those values.
 - **`Config.max_threads` (200) bounds the threaded backend.** A
   connection holds a thread there and a thread never ends once started,
   so the memory of the busiest moment used to stay for good (and kept a
