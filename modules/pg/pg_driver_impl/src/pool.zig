@@ -148,10 +148,13 @@ pub const Pool = struct {
         try self._mutex.lock(io);
 
         if (self._available > 0) {
+            // Read with the mutex held: once it is free, a release can put
+            // another connection in this slot and another caller take it.
             const index = self._available - 1;
+            const conn = self._conns[index];
             self._available = index;
             self._mutex.unlock(io);
-            return self._conns[index];
+            return conn;
         }
         if (self._conns.len - self._missing == 0) {
             self._mutex.unlock(io);
@@ -819,4 +822,60 @@ fn acquireInOrder(pool: *Pool, order: *Order, i: u8) void {
 
 fn sleepMs(ms: i64) void {
     Io.sleep(t.io, .fromMilliseconds(ms), .awake) catch {};
+}
+
+test "Pool: a connection is never handed to two callers at once" {
+    // Callers that only take and give back connections, as fast as they
+    // can: the pool must never give one connection to two of them.
+    const size = 4;
+    var pool = try Pool.init(t.io, t.allocator, .{
+        .size = size,
+        .connect = .{ .port = t.getTestPort() },
+        .auth = t.authOpts(.{}),
+    }, null);
+    defer pool.deinit();
+
+    var owners: Owners = .{ .conns = undefined };
+    @memcpy(&owners.conns, pool._conns);
+    var threads: [8]std.Thread = undefined;
+    for (&threads) |*thread| {
+        thread.* = try std.Thread.spawn(.{}, takeAndGiveBack, .{ pool, &owners });
+    }
+    for (threads) |thread| thread.join();
+
+    try t.expectEqual(0, owners.shared.load(.monotonic));
+    try t.expectEqual(size, pool.stats().available);
+}
+
+/// Which connections are held, to catch one held by two callers.
+const Owners = struct {
+    conns: [4]*Conn,
+    held: [4]std.atomic.Value(bool) = @splat(.init(false)),
+    shared: std.atomic.Value(usize) = .init(0),
+
+    fn slot(owners: *Owners, conn: *Conn) *std.atomic.Value(bool) {
+        for (owners.conns, &owners.held) |known, *held| {
+            if (known == conn) return held;
+        }
+        unreachable;
+    }
+};
+
+fn takeAndGiveBack(pool: *Pool, owners: *Owners) void {
+    for (0..200_000) |_| {
+        // A connection given twice leaves the pool one short each time,
+        // so a broken pool ends with callers that wait in vain.
+        const conn = pool.acquire() catch {
+            _ = owners.shared.fetchAdd(1, .monotonic);
+            return;
+        };
+        const held = owners.slot(conn);
+        if (held.swap(true, .acquire)) {
+            // Its other holder gives it back.
+            _ = owners.shared.fetchAdd(1, .monotonic);
+            continue;
+        }
+        held.store(false, .release);
+        pool.release(conn);
+    }
 }
