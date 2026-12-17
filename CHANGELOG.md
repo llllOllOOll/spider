@@ -12,6 +12,18 @@ used.
 
 ### Breaking changes
 
+- **Jobs run as tasks of the server.** A `spider.every` job, an
+  `sseInterval` or `wsInterval` callback, and the SSE heartbeat and sweep
+  run on the server's Io, like a request handler, and the `io` a job
+  receives is the server's (it was an `Io.Threaded` of the job's own
+  thread). They write to the hubs, and with zio a connection can only be
+  written from the server's own tasks: an event emitted from a job's
+  thread to a client that read slowly aborted the process ("Race groups
+  are not supported in blocking mode"). `listen()` cancels them when it
+  ends. A job that holds the thread without going through `io` (a long
+  computation, a blocking C library) now holds one of the server's
+  threads for as long.
+
 - **Dragonfly is Spider's only HTTP server.** `listen()` always serves
   through `modules/dragonfly/`, on either io backend; the server that was
   inside `src/core/app.zig` and the `-Dserver` build option are gone. A
@@ -89,6 +101,12 @@ used.
   client's).
 
 ### Fixed
+
+- **An SSE event emitted from a thread outside the server no longer
+  aborts the process with zio.** A piece written to a stream the server
+  frames, from a thread that runs no connections, waits in a bounded
+  queue (1 MiB) and the handler's own task writes it; a client that lets
+  the queue fill is dropped, and the thread that emitted is never held.
 
 - **`spider update` works on Windows.** It asked GitHub for the latest
   release through `sh` and `curl`, which a Windows machine without Git Bash

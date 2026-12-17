@@ -90,7 +90,7 @@ pub fn shutdown(b: spider.Boot) void {
 
 pub const jobs = .{spider.every(60_000, flush)};
 
-// A job runs on a thread of its own; `io` is that thread's (use it for
+// A job runs as a task of the server; `io` is the server's (use it for
 // HTTP calls, files and processes). `fn (*spider.Hub) void` works too.
 fn flush(hub: *spider.Hub, io: std.Io) void {
     _ = hub;

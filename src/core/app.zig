@@ -762,9 +762,9 @@ pub const BootFn = *const fn (Boot) anyerror!void;
 pub const ShutdownFn = *const fn (Boot) void;
 
 /// A periodic task a feature declares: `pub const jobs = .{spider.every(60_000, retryLoop)};`
-/// Runs on its own thread every `every_ms` with the SSE hub (like sseInterval)
-/// and an Io of that thread's own. `listen()` starts it; the first run comes
-/// one interval later.
+/// Runs as a task of the server every `every_ms`, with the SSE hub (like
+/// sseInterval) and the server's Io. `listen()` starts it, the first run
+/// one interval later, and cancels it when it ends.
 pub const Job = struct {
     every_ms: u64,
     run: *const fn (*Hub, std.Io) void,
@@ -777,17 +777,18 @@ pub const Job = struct {
 /// pub const jobs = .{spider.every(60_000, cleanUp)};
 ///
 /// fn cleanUp(hub: *spider.Hub, io: std.Io) void {
-///     // runs once a minute, on its own thread
+///     // runs once a minute, as a task of the server
 /// }
 /// ```
 ///
-/// `io` is the job's own: everything the job does (HTTP calls, files,
-/// running a process, the time) goes through it. It is not the server's
-/// Io: the job runs on a thread of its own, and with the zio backend the
-/// server's Io only works inside the server's own tasks (a process started
-/// through it from a job stopped the app with "no current executor"). The
-/// hub's own Io (`hub.io`) is for the hub. It carries the process's
-/// environment, so a process the job starts gets it too.
+/// The job is a task of the server, like a request handler, and `io` is
+/// the server's: everything the job does (HTTP calls, files, running a
+/// process, waiting, the time) goes through it, and while it waits the
+/// server serves others. A process it starts gets the process's
+/// environment. Work that holds the thread without going through `io` (a
+/// long computation, a blocking C library) holds one of the server's
+/// threads for as long. When `listen()` ends, a run in progress is
+/// canceled at its next wait on `io`.
 ///
 /// `run` may also be `fn (*Hub) void`, for a job that needs no Io.
 pub fn every(every_ms: u64, comptime run: anytype) Job {
@@ -822,63 +823,27 @@ const IntervalEntry = struct {
     hub: *Hub,
     ms: u64,
     callback: *const fn (*Hub, std.Io) void,
-    running: std.atomic.Value(bool) = std.atomic.Value(bool).init(true),
-    /// Set by `stopInterval`: ends the wait between two runs at once.
-    stopped: std.Io.Event = .unset,
-    thread: ?std.Thread = null,
 };
 
-/// Asks the job to end and wakes it from its wait: `deinit` joins it right
-/// after, so a job with a long interval (an hour) does not keep the app
-/// from ending. A run in progress finishes first.
-fn stopInterval(entry: *IntervalEntry) void {
-    entry.running.store(false, .release);
-    // The job waits on its own Io.Threaded; the wake is a plain futex wake,
-    // the same from any Io.Threaded.
-    entry.stopped.set(std.Io.Threaded.global_single_threaded.io());
-}
-
-fn intervalLoop(entry: *IntervalEntry) void {
-    // The job's own Io, made on its thread: the server's Io is not one a
-    // plain thread can use for everything (see `every`).
-    var threaded = std.Io.Threaded.init(std.heap.smp_allocator, .{ .environ = processEnviron() });
-    defer threaded.deinit();
-    const io = threaded.io();
-    while (entry.running.load(.acquire)) {
-        waitInterval(entry, io);
-        if (entry.running.load(.acquire)) {
-            entry.callback(entry.hub, io);
-        }
-    }
-}
-
-/// The interval, or less when the job is stopped. The monotonic clock: it
-/// does not jump when the system's time is set.
-fn waitInterval(entry: *IntervalEntry, io: std.Io) void {
-    const deadline = std.Io.Clock.Timestamp.fromNow(io, .{
-        .raw = .fromMilliseconds(@as(i64, @intCast(entry.ms))),
-        .clock = .awake,
-    });
+/// A job as a task of the server: waits its interval, runs, and again,
+/// until `listen()` cancels the server's background tasks as it ends. A
+/// run in progress is canceled at its next wait on the Io.
+fn intervalTask(entry: *const IntervalEntry, io: std.Io) std.Io.Cancelable!void {
     while (true) {
-        // error.Timeout also comes back on a spurious wake-up: wait again
-        // until the deadline.
-        entry.stopped.waitTimeout(io, .{ .deadline = deadline }) catch |err| switch (err) {
-            error.Timeout => if (deadline.durationFromNow(io).raw.nanoseconds > 0) continue,
-            error.Canceled => {},
-        };
-        return;
+        try std.Io.sleep(io, .fromMilliseconds(@intCast(entry.ms)), .awake);
+        entry.callback(entry.hub, io);
     }
 }
 
-test "a stopped job ends at once, not after its interval" {
+test "a canceled job ends at once, not after its interval" {
     var hub: Hub = undefined;
-    var entry: IntervalEntry = .{ .hub = &hub, .ms = 10_000, .callback = jobFn(jobTestNothing) };
+    const entry: IntervalEntry = .{ .hub = &hub, .ms = 10_000, .callback = jobFn(jobTestNothing) };
     const io = std.testing.io;
     const started = std.Io.Clock.Timestamp.now(io, .awake);
-    const t = try std.Thread.spawn(.{}, intervalLoop, .{&entry});
+    var background: std.Io.Group = .init;
+    try background.concurrent(io, intervalTask, .{ &entry, io });
     try std.Io.sleep(io, .fromMilliseconds(50), .awake);
-    stopInterval(&entry);
-    t.join();
+    background.cancel(io);
     const took = started.durationTo(std.Io.Clock.Timestamp.now(io, .awake)).raw.toMilliseconds();
     try std.testing.expect(took < 2_000);
 }
@@ -887,10 +852,9 @@ fn jobTestNothing(_: *Hub, _: std.Io) void {}
 
 var job_test_out: [256]u8 = undefined;
 var job_test_len: std.atomic.Value(usize) = .init(0);
-var job_test_entry: ?*IntervalEntry = null;
 
 fn jobTestRun(_: *Hub, io: std.Io) void {
-    defer job_test_entry.?.running.store(false, .release);
+    if (job_test_len.load(.acquire) != 0) return;
     // A process started through the job's Io, with the process's
     // environment: PATH on POSIX, SystemRoot on Windows.
     const argv: []const []const u8 = if (builtin.os.tag == .windows)
@@ -905,12 +869,17 @@ fn jobTestRun(_: *Hub, io: std.Io) void {
     job_test_len.store(n, .release);
 }
 
-test "a job's own Io runs a process, and the process gets the environment" {
+test "a job's Io runs a process, and the process gets the environment" {
     var hub: Hub = undefined;
-    var entry: IntervalEntry = .{ .hub = &hub, .ms = 1, .callback = jobFn(jobTestRun) };
-    job_test_entry = &entry;
-    const t = try std.Thread.spawn(.{}, intervalLoop, .{&entry});
-    t.join();
+    const entry: IntervalEntry = .{ .hub = &hub, .ms = 1, .callback = jobFn(jobTestRun) };
+    const io = std.testing.io;
+    var background: std.Io.Group = .init;
+    try background.concurrent(io, intervalTask, .{ &entry, io });
+    var waited: usize = 0;
+    while (job_test_len.load(.acquire) == 0 and waited < 500) : (waited += 1) {
+        try std.Io.sleep(io, .fromMilliseconds(10), .awake);
+    }
+    background.cancel(io);
     const out = std.mem.trim(u8, job_test_out[0..job_test_len.load(.acquire)], " \r\n");
     // Not empty and not the literal: the variable came through.
     try std.testing.expect(out.len > 0);
@@ -977,6 +946,9 @@ pub fn Server(comptime T: type) type {
         sse_heartbeat_ms: ?u64 = null,
         sse_sweep_ms: ?u64 = null,
         interval_threads: std.ArrayListUnmanaged(IntervalEntry) = .empty,
+        /// The jobs, the SSE heartbeat and sweep, as tasks of the server
+        /// while `listen()` runs (startBackground).
+        _background: std.Io.Group = .init,
         /// Features' boot() hooks, run by listen() before the first accept.
         boot_hooks: std.ArrayListUnmanaged(BootFn) = .empty,
         /// Mounted modules, in the order they start (see mount).
@@ -1014,10 +986,6 @@ pub fn Server(comptime T: type) type {
 
         /// Frees what the server allocated. Call it with `defer` after `spider.app`.
         pub fn deinit(self: *Self) void {
-            for (self.interval_threads.items) |*e| stopInterval(e);
-            for (self.interval_threads.items) |*e| {
-                if (e.thread) |t| t.join();
-            }
             self.runShutdownHooks();
             self.module_entries.deinit(std.heap.smp_allocator);
             self.module_boot_hooks.deinit(std.heap.smp_allocator);
@@ -1308,7 +1276,7 @@ pub fn Server(comptime T: type) type {
         /// Registers a WebSocket route whose clients only listen (what they
         /// send is read and dropped), and calls `callback` with the route's hub
         /// every `ms` milliseconds, to send to them. The calls start with
-        /// `listen()`, on a thread of their own. Like `ws`, the route takes no
+        /// `listen()`, as a task of the server. Like `ws`, the route takes no
         /// config.
         pub fn wsInterval(self: *Self, path: []const u8, ms: u64, comptime callback: fn (*Hub) void) *Self {
             var threaded = std.Io.Threaded.init_single_threaded;
@@ -1356,8 +1324,8 @@ pub fn Server(comptime T: type) type {
             }
         }
 
-        /// Calls `callback` with the SSE hub every `ms` milliseconds, on its own
-        /// thread: a place to publish events on a schedule. The calls start
+        /// Calls `callback` with the SSE hub every `ms` milliseconds, as a task
+        /// of the server: a place to publish events on a schedule. The calls start
         /// with `listen()`, the first one `ms` after it.
         pub fn sseInterval(self: *Self, ms: u64, comptime callback: fn (*Hub) void) *Self {
             self.ensureSseHub();
@@ -1399,15 +1367,28 @@ pub fn Server(comptime T: type) type {
         /// buffer made the write fail with EAGAIN — a panic in Debug, a
         /// silently dropped client in release builds. Heartbeat/sweep start
         /// only now, so no hub mutex is ever shared by two Io implementations.
+        /// The jobs, the SSE heartbeat and the sweep, as tasks of the
+        /// server, like its connections: they write to the hubs, and a
+        /// connection's socket can only be written from the server's own
+        /// tasks (with zio, any other thread has no event loop to wait in).
+        fn startBackground(self: *Self, io: Io) void {
+            for (self.interval_threads.items) |*entry| {
+                self._background.concurrent(io, intervalTask, .{ entry, io }) catch |err|
+                    std.log.err("job every {d} ms not started: {s}", .{ entry.ms, @errorName(err) });
+            }
+            if (self.sse_hub) |*hub| {
+                if (self.sse_heartbeat_ms) |ms| self._background.concurrent(io, Hub.heartbeatTask, .{ hub, ms }) catch |err|
+                    std.log.err("SSE heartbeat not started: {s}", .{@errorName(err)});
+                if (self.sse_sweep_ms) |ms| self._background.concurrent(io, Hub.sweepTask, .{ hub, ms }) catch |err|
+                    std.log.err("SSE sweep not started: {s}", .{@errorName(err)});
+            }
+        }
+
         fn bindHubs(self: *Self, io: Io) void {
             const write_ms = self.config.stream_write_timeout_ms;
             if (self.sse_hub) |*hub| {
                 hub.io = io;
                 hub.write_timeout_ms = write_ms;
-                if (self.sse_heartbeat_ms) |ms| hub.startHeartbeat(ms) catch |err|
-                    std.log.err("SSE heartbeat not started: {s}", .{@errorName(err)});
-                if (self.sse_sweep_ms) |ms| hub.startSweep(ms) catch |err|
-                    std.log.err("SSE sweep not started: {s}", .{@errorName(err)});
             }
             for (self.ws_route_hubs.items) |rh| {
                 rh.hub.io = io;
@@ -2195,9 +2176,8 @@ pub fn Server(comptime T: type) type {
             self.bindHubs(io);
             try self.runBootHooks(io);
 
-            for (self.interval_threads.items) |*entry| {
-                entry.thread = std.Thread.spawn(.{}, intervalLoop, .{entry}) catch continue;
-            }
+            self.startBackground(io);
+            defer self._background.cancel(io);
 
             var admission: Admission = .init(self.config);
             // Dragonfly cancels; in a test binary the runner's Io would
@@ -2248,9 +2228,8 @@ pub fn Server(comptime T: type) type {
             self.bindHubs(io);
             try self.runBootHooks(io);
 
-            for (self.interval_threads.items) |*entry| {
-                entry.thread = std.Thread.spawn(.{}, intervalLoop, .{entry}) catch continue;
-            }
+            self.startBackground(io);
+            defer self._background.cancel(io);
 
             // Dragonfly cancels; in a test binary the runner's Io would
             // otherwise put back the default action of its signal.

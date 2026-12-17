@@ -422,6 +422,39 @@ test "sse: an event emitted from a thread outside the server reaches the client,
     try std.testing.expectEqualStrings("hello", res.body);
 }
 
+test "sse: a thread outside the server emitting to a client that stopped reading is not held, and the server lives on" {
+    try ensureStarted();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var client: SseClient = undefined;
+    try client.open(io, "stuck");
+    defer client.close(io);
+    // From here on the client reads nothing: what the server writes piles
+    // up in the socket's buffers until a write has to wait.
+    const small: c_int = 4096;
+    try std.posix.setsockopt(client.stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.RCVBUF, std.mem.asBytes(&small));
+    try waitForCountAt(io, arena.allocator(), "/sse-count/stuck", 1);
+    _ = try h.request(io, arena.allocator(), port, "/capture-hub", .{});
+
+    // A job of the app emits from a thread of its own, far more than the
+    // buffers hold. Neither the write that has to wait nor the ones after
+    // it may hold this thread for the write deadline (10 s).
+    const piece: [64 * 1024]u8 = @splat('x');
+    const before = std.Io.Clock.now(.awake, io);
+    for (0..128) |_| app_hub.?.emitHtmlTo("room:stuck", "", &piece);
+    const took = before.durationTo(std.Io.Clock.now(.awake, io));
+    try std.testing.expect(took.toMilliseconds() < 2_000);
+
+    // The client that cannot keep up leaves the hub; everyone else is served.
+    try waitForCountAt(io, arena.allocator(), "/sse-count/stuck", 0);
+    const res = try h.request(io, arena.allocator(), port, "/hello", .{});
+    try std.testing.expectEqualStrings("hello", res.body);
+}
+
 test "sse: the server frames the stream itself, sends it in chunks and ends the body before closing" {
     try ensureStarted();
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});

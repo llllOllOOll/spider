@@ -25,7 +25,21 @@ threadlocal var serving: bool = false;
 
 // internal: the server calls it on the thread that runs a connection.
 pub fn markServing() void {
-    serving = true;
+    _ = setServing(true);
+}
+
+// internal: marks or unmarks this thread; returns what it was (tests
+// that drive both kinds of thread put it back).
+pub fn setServing(on: bool) bool {
+    const was = serving;
+    serving = on;
+    return was;
+}
+
+// internal: whether this thread runs connections, where a write may wait
+// with a deadline (ws/sink.zig hands the other threads' writes over).
+pub fn isServing() bool {
+    return serving;
 }
 
 pub const TimedWriter = struct {

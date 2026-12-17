@@ -61,6 +61,26 @@ fn firstBytes(io: std.Io, address: std.Io.net.IpAddress, out: []u8) !usize {
     return reader.interface.readSliceShort(out) catch 0;
 }
 
+/// Opens a connection whose request holds a place, and waits until it is
+/// the `count`th held. A connection that just went (the one waitForPort
+/// opened) keeps its place until its task has seen it close, so this one
+/// may be refused at the ceiling meanwhile: it is then opened again.
+fn holdOne(io: std.Io, address: std.Io.net.IpAddress, count: u32) !std.Io.net.Stream {
+    for (0..20) |_| {
+        const stream = try address.connect(io, .{ .mode = .stream });
+        var write_buffer: [128]u8 = undefined;
+        var writer = stream.writer(io, &write_buffer);
+        writer.interface.writeAll("GET /hold HTTP/1.1\r\nHost: x\r\n\r\n") catch {};
+        writer.interface.flush() catch {};
+        for (0..100) |_| {
+            if (holding.load(.seq_cst) >= count) return stream;
+            std.Io.sleep(io, .fromMilliseconds(10), .awake) catch {};
+        }
+        stream.close(io);
+    }
+    return error.RequestNotHeld;
+}
+
 test "max_connections: a connection past the ceiling is closed, and the server takes new ones once others go" {
     const options = @import("spider_build_options");
     // With tasks pinned, one of the silent connections is already taken as
@@ -76,15 +96,8 @@ test "max_connections: a connection past the ceiling is closed, and the server t
 
     // Every place holds a request being worked on.
     var held: [ceiling]std.Io.net.Stream = undefined;
-    for (&held) |*s| {
-        s.* = try address.connect(io, .{ .mode = .stream });
-        var write_buffer: [128]u8 = undefined;
-        var writer = s.writer(io, &write_buffer);
-        try writer.interface.writeAll("GET /hold HTTP/1.1\r\nHost: x\r\n\r\n");
-        try writer.interface.flush();
-    }
+    for (&held, 1..) |*s, count| s.* = try holdOne(io, address, @intCast(count));
     defer for (held) |s| s.close(io);
-    while (holding.load(.seq_cst) < ceiling) std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
     const past = try firstBytes(io, address, &out);
     release.store(true, .seq_cst);
     try std.testing.expectEqual(@as(usize, 0), past);

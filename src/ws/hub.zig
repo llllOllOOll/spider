@@ -17,7 +17,7 @@ pub const Out = union(enum) {
     sink: Sink.Writer,
 
     pub fn init(hub: *Hub, to: *const Hub.Connection, buffer: []u8) Out {
-        if (to.sink) |sink| return .{ .sink = .init(sink, buffer) };
+        if (to.sink) |sink| return .{ .sink = .init(sink, hub.io, buffer) };
         return .{ .socket = TimedWriter.init(to.stream, hub.io, to.watch, buffer) };
     }
 
@@ -61,11 +61,6 @@ pub const Hub = struct {
     /// channel so one connection subscribed to several channels still gets a
     /// single, unambiguous Last-Event-ID to resume from.
     next_event_id: u64 = 1,
-
-    heartbeat_thread: ?std.Thread = null,
-    heartbeat_running: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-    sweep_thread: ?std.Thread = null,
-    sweep_running: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
     /// Longest one write to a client may block (its socket buffer full:
     /// it stopped reading) before the connection is dropped. 0 = unbounded.
@@ -198,12 +193,9 @@ pub const Hub = struct {
         };
     }
 
-    /// Stops the heartbeat and sweep threads, closes the stream of every
-    /// connection still registered and frees what the hub allocated.
+    /// Closes the stream of every connection still registered and frees
+    /// what the hub allocated.
     pub fn deinit(self: *Hub) void {
-        self.stopHeartbeat();
-        self.stopSweep();
-
         for (self.connections.items) |slot| {
             slot.conn.shut(self.io, .close);
             self.releaseSlot(slot);
@@ -754,38 +746,22 @@ pub const Hub = struct {
     // connection active against idle-timeout proxies/load balancers/mobile
     // carrier NATs — without it, a channel that goes quiet for a while can
     // get silently dropped mid-connection with neither side noticing until
-    // the next real write fails. Opt-in (call startHeartbeat after init())
+    // the next real write fails. Opt-in (`Server.sseHeartbeat`)
     // so existing callers/tests that never touch it are unaffected.
 
-    // internal: `Server.sseHeartbeat` asks for it and listen() starts it.
-    // Starts a thread that sends an SSE comment to every SSE connection every `interval_ms` (null: `default_heartbeat_ms`).
-    pub fn startHeartbeat(self: *Hub, interval_ms: ?u64) !void {
-        if (self.heartbeat_thread != null) return;
-        self.heartbeat_running.store(true, .release);
-        self.heartbeat_thread = try std.Thread.spawn(.{}, heartbeatLoop, .{ self, interval_ms orelse default_heartbeat_ms });
-    }
-
-    // internal: stops and joins the heartbeat thread; `deinit` calls it.
-    pub fn stopHeartbeat(self: *Hub) void {
-        if (self.heartbeat_thread) |t| {
-            self.heartbeat_running.store(false, .release);
-            t.join();
-            self.heartbeat_thread = null;
-        }
-    }
-
-    fn heartbeatLoop(self: *Hub, interval_ms: u64) void {
-        while (self.heartbeat_running.load(.acquire)) {
-            std.Io.sleep(self.io, std.Io.Duration.fromMilliseconds(@intCast(interval_ms)), .awake) catch {};
-            if (self.heartbeat_running.load(.acquire)) {
-                self.sendHeartbeats();
-            }
+    // internal: `Server.sseHeartbeat` asks for it; listen() runs it as a
+    // task of the server and cancels it when it ends. Sends an SSE comment
+    // to every SSE connection every `interval_ms`.
+    pub fn heartbeatTask(self: *Hub, interval_ms: u64) std.Io.Cancelable!void {
+        while (true) {
+            try std.Io.sleep(self.io, .fromMilliseconds(@intCast(interval_ms)), .awake);
+            self.sendHeartbeats();
         }
     }
 
     // internal: one heartbeat round; public for the tests.
     // The actual per-tick heartbeat action, callable directly (deterministic,
-    // no timer involved) — this is what startHeartbeat's background thread
+    // no timer involved) — this is what heartbeatTask
     // calls on each tick, and what tests exercise instead of racing a timer.
     pub fn sendHeartbeats(self: *Hub) void {
         self.mutex.lock(self.io) catch return;
@@ -823,29 +799,13 @@ pub const Hub = struct {
     // indefinitely. Sweep independently probes any SSE connection that's
     // been idle for at least the sweep interval and removes ones that fail.
 
-    // internal: `Server.sseSweep` asks for it and listen() starts it.
-    // Starts a thread that probes idle SSE connections every `interval_ms` (null: `default_sweep_ms`).
-    pub fn startSweep(self: *Hub, interval_ms: ?u64) !void {
-        if (self.sweep_thread != null) return;
-        self.sweep_running.store(true, .release);
-        self.sweep_thread = try std.Thread.spawn(.{}, sweepLoop, .{ self, interval_ms orelse default_sweep_ms });
-    }
-
-    // internal: stops and joins the sweep thread; `deinit` calls it.
-    pub fn stopSweep(self: *Hub) void {
-        if (self.sweep_thread) |t| {
-            self.sweep_running.store(false, .release);
-            t.join();
-            self.sweep_thread = null;
-        }
-    }
-
-    fn sweepLoop(self: *Hub, interval_ms: u64) void {
-        while (self.sweep_running.load(.acquire)) {
-            std.Io.sleep(self.io, std.Io.Duration.fromMilliseconds(@intCast(interval_ms)), .awake) catch {};
-            if (self.sweep_running.load(.acquire)) {
-                self.sweepDeadConnections(interval_ms);
-            }
+    // internal: `Server.sseSweep` asks for it; listen() runs it as a task
+    // of the server and cancels it when it ends. Probes the SSE connections
+    // idle for `interval_ms` every `interval_ms`.
+    pub fn sweepTask(self: *Hub, interval_ms: u64) std.Io.Cancelable!void {
+        while (true) {
+            try std.Io.sleep(self.io, .fromMilliseconds(@intCast(interval_ms)), .awake);
+            self.sweepDeadConnections(interval_ms);
         }
     }
 
@@ -1272,8 +1232,8 @@ test "Hub: emit (global) reaches sse connections regardless of channel" {
 
 // ── Heartbeat ───────────────────────────────────────────────────────────
 // Tests call sendHeartbeats()/sweepDeadConnections() directly rather than
-// going through startHeartbeat()/startSweep() — deterministic, no racing a
-// background thread against a fixed test timeout.
+// going through heartbeatTask()/sweepTask() — deterministic, no racing a
+// background task against a fixed test timeout.
 
 test "Hub: sendHeartbeats writes an SSE comment to sse connections" {
     var threaded = std.Io.Threaded.init_single_threaded;

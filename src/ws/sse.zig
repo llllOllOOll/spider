@@ -360,8 +360,11 @@ pub fn buildHandler(comptime handler: fn (*Sse) anyerror!void) Handler {
         fn streamed(ctx: *Ctx, hub: *Hub, out: StreamOut) anyerror!Response {
             var answer: Streamed = .{ .out = out, .cors = corsOrigin(ctx._sse_allowed_origins, ctx.header("Origin")) };
             answer.sink = .{ .context = &answer, .writeFn = Streamed.write };
-            // What closes the body, after everything the handler sent.
+            defer answer.sink.deinit();
+            // What closes the body, after everything the handler sent and
+            // what other threads queued for it.
             defer if (answer.started) out.endFn(out.context);
+            defer answer.sink.finish(ctx._io);
 
             const conn_id = newConnId(ctx._io);
             try hub.add(.{
